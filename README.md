@@ -1,8 +1,12 @@
 # ewm-skk
 
+> The home of this package is <https://codeberg.org/frenzieddoll/ewm-skk>.
+> <https://github.com/frenzieddoll/ewm-skk> is a read-only mirror: please
+> send issues and pull requests to Codeberg.
+
 [DDSKK](https://github.com/skk-dev/ddskk) as an input method for
 [EWM](https://codeberg.org/ezemtsov/ewm) text fields: Wayland apps over
-text-input-v3, and X apps through [ewm-xim](https://github.com/frenzieddoll/ewm-xim).
+text-input-v3, and X apps through [ewm-xim](https://codeberg.org/frenzieddoll/ewm-xim).
 
 DDSKK converts inside editing commands and leaves `input-method-function`
 alone, so EWM's relay would commit the raw romaji.  `ewm-skk-mode` gives each
@@ -15,13 +19,17 @@ purging words in the minibuffer work too.
 
 - EWM with the `ewm-im` relay (EWM PR #269, branch `text-input-seam`, until
   it is merged).
-- DDSKK.
+- [DDSKK](https://github.com/skk-dev/ddskk).
+
+Neither is in `Package-Requires`: EWM is in no package archive, and both are
+often installed outside package.el (Nix, a distribution package, DDSKK's
+`make install`).  package.el would then refuse to activate this package.
 
 ## Setup
 
 ```elisp
 (leaf ewm-skk
-  :vc (:url "https://github.com/frenzieddoll/ewm-skk")
+  :vc (:url "https://codeberg.org/frenzieddoll/ewm-skk")
   :after ewm skk
   :require t
   :config (ewm-skk-mode 1))

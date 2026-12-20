@@ -4,7 +4,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;; Author: frenzieddoll
-;; URL: https://github.com/frenzieddoll/ewm-skk
+;; URL: https://codeberg.org/frenzieddoll/ewm-skk
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: i18n
@@ -268,7 +268,8 @@ so that the key can go to the client as a key instead."
     newline))
 
 (defun ewm-skk--abandon (surface-id)
-  "Drop the current buffer's unfinished conversion without learning it."
+  "Drop the current buffer's unfinished conversion without learning it.
+Clear SURFACE-ID's preedit too."
   (condition-case err
       (progn
         (when (eq skk-henkan-mode 'active) (skk-henkan-inactivate))
