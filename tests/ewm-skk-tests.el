@@ -1,0 +1,458 @@
+;;; ewm-skk-tests.el --- ERT tests for DDSKK in EWM text fields -*- lexical-binding: t; no-byte-compile: t -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+
+;; Drives the real DDSKK through EWM's own relay (`ewm-im-key', then
+;; `ewm-im--compose' as the command loop would), with a small fixture
+;; dictionary, and records what reaches the client.  Each test hands over
+;; whole key sequences: batch Emacs cannot wait for a key mid-conversion,
+;; so running out of keys there is an error, unless a test says otherwise.
+;;
+;; EWM_DIR names an EWM source tree, whose tests/ewm-test-stubs.el stands
+;; in for the compositor module.  ddskk and ccc come from
+;; EWM_TEST_LOAD_PATH (colon separated) or `package-activate-all':
+;;   EWM_DIR=~/src/ewm emacs -Q -batch -L . -l tests/ewm-skk-tests.el \
+;;         -f ert-run-tests-batch-and-exit </dev/null
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'ert)
+
+(load (expand-file-name "tests/ewm-test-stubs"
+                        (or (getenv "EWM_DIR") (error "Set EWM_DIR to an EWM tree")))
+      nil t)
+
+(defconst ewm-skk-tests--dir
+  (file-name-directory (or load-file-name buffer-file-name)))
+
+(dolist (dir (split-string (or (getenv "EWM_TEST_LOAD_PATH") "") ":" t))
+  (add-to-list 'load-path (expand-file-name dir)))
+(unless (locate-library "skk")
+  (require 'package)
+  (package-activate-all))
+
+;; Keep the user's SKK setup and dictionaries out of the suite.
+(defvar ewm-skk-tests--home (make-temp-file "ewm-skk-tests" t))
+(setq skk-user-directory ewm-skk-tests--home
+      skk-init-file (expand-file-name "init" ewm-skk-tests--home)
+      skk-jisyo (expand-file-name "jisyo" ewm-skk-tests--home)
+      skk-jisyo-code 'utf-8
+      skk-backup-jisyo (expand-file-name "jisyo.bak" ewm-skk-tests--home)
+      skk-record-file (expand-file-name "record" ewm-skk-tests--home)
+      skk-large-jisyo nil
+      skk-cdb-large-jisyo nil
+      skk-server-host nil
+      skk-use-color-cursor nil
+      skk-show-mode-show nil
+      skk-egg-like-newline nil
+      skk-search-prog-list
+      `((skk-search-jisyo-file
+         '(,(expand-file-name "fixtures/skk-jisyo" ewm-skk-tests--dir) . utf-8)
+         0)))
+
+(defconst ewm-skk-tests--have-skk
+  (ignore-errors
+    (require 'ccc nil t)
+    (load "ddskk-autoloads" t t)
+    (require 'skk)
+    (require 'skk-leim)
+    t))
+
+(defvar ewm-skk-tests--focused-id nil)
+(defvar ewm-skk-tests--sent nil
+  "What reached the client, newest first: (commit . TEXT), (preedit . TEXT)
+or (key . KEYCODE).")
+
+(defun ewm-im-commit-module (text _surface-id)
+  (push (cons 'commit text) ewm-skk-tests--sent))
+(defun ewm-im-preedit-module (text _surface-id)
+  (push (cons 'preedit text) ewm-skk-tests--sent))
+(defun ewm-im-forward-module (_surface-id keycode &rest _mods)
+  (push (cons 'key keycode) ewm-skk-tests--sent))
+(defun ewm-get-focused-id () ewm-skk-tests--focused-id)
+(defvar ewm-skk-tests--intercepts nil "Key descriptions sent to intercept, newest first.")
+(defun ewm-intercept-keys-module (specs)
+  (push (mapcar (lambda (spec) (plist-get spec :description)) specs)
+        ewm-skk-tests--intercepts))
+
+(require 'ewm-skk)
+
+(defvar ewm-skk-tests--on-starve nil
+  "Function run when DDSKK waits for a key and none is queued, else an error.")
+
+(defmacro ewm-skk-tests--with-surface (&rest body)
+  "Run BODY with `ewm-skk-mode' on and surface 10 in DDSKK as `surface'."
+  (declare (indent 0) (debug t))
+  `(progn
+     (skip-unless ewm-skk-tests--have-skk)
+     (let ((ewm--surfaces (make-hash-table))
+           (ewm-skk-tests--sent nil)
+           (ewm-skk-tests--focused-id 10)
+           (ewm-skk-tests--on-starve nil)
+           (ewm-im--raw nil)
+           (ewm-im--composing nil)
+           (ewm-im--client-active t)
+           (ewm-im-functions nil)
+           (unread-command-events nil)
+           (inhibit-message t)
+           (surface (generate-new-buffer " *ewm-skk-surface*")))
+       (unwind-protect
+           (cl-letf* ((read-event (symbol-function 'read-event))
+                      ((symbol-function 'read-event)
+                       (lambda (&rest args)
+                         (unless unread-command-events
+                           (if ewm-skk-tests--on-starve
+                               (funcall ewm-skk-tests--on-starve)
+                             (error "DDSKK waits for a key, and none is left")))
+                         (apply read-event args))))
+             (ewm-skk-mode 1)
+             (puthash 10 surface ewm--surfaces)
+             (with-current-buffer surface
+               (ewm-surface-mode)
+               (setq ewm-surface-id 10)
+               (activate-input-method "japanese-skk"))
+             ,@body)
+         (ewm-skk-mode -1)
+         (kill-buffer surface)))))
+
+(defconst ewm-skk-tests--keysyms
+  '((backspace . (#xff08 . 22)) (return . (#xff0d . 36)) (left . (#xff51 . 113)))
+  "Keysym and keycode of the function keys the suite presses.")
+
+(defun ewm-skk-tests--event (key)
+  "Compositor event on surface 10 for KEY: a character, C-x style or a symbol."
+  (cond
+   ((symbolp key)
+    (let ((sym (alist-get key ewm-skk-tests--keysyms)))
+      `((surface_id . 10) (keycode . ,(cdr sym)) (keysym . ,(car sym)))))
+   ((< key ?\s)
+    `((surface_id . 10) (keycode . 99) (utf8 . ,(string (+ key ?`)))
+      (mods control)))
+   (t `((surface_id . 10) (keycode . 1) (utf8 . ,(string key))))))
+
+(defun ewm-skk-tests--type (&rest keys)
+  "Press KEYS, strings standing for their characters, then run what queued.
+They all arrive before the command loop runs the first, as a burst does."
+  (dolist (k keys)
+    (if (eq (car-safe k) :command)
+        ;; An `ewm-mode-map' key the compositor intercepted as a command.
+        (ewm--handle-intercepted-command `((key . ,(cadr k))))
+      (dolist (c (if (stringp k) (string-to-list k) (list k)))
+        (ewm-im-key (ewm-skk-tests--event c)))))
+  (while (eq (car-safe (car unread-command-events)) 'ewm-im--key)
+    (let ((last-input-event (pop unread-command-events)))
+      (ewm-im--compose))))
+
+(defun ewm-skk-tests--of (kind)
+  "What of KIND reached the client, in order."
+  (mapcar #'cdr (seq-filter (lambda (s) (eq (car s) kind))
+                            (reverse ewm-skk-tests--sent))))
+
+(defun ewm-skk-tests--preedit ()
+  "What the client shows as preedit now."
+  ;; A commit clears the preedit.
+  (let ((last (seq-find (lambda (s) (memq (car s) '(commit preedit)))
+                        ewm-skk-tests--sent)))
+    (if (eq (car last) 'preedit) (cdr last) "")))
+
+(defun ewm-skk-tests--clean (surface)
+  "Non-nil when nothing is left over for the command loop or SURFACE."
+  (and (null unread-command-events)
+       (null ewm-im--raw)
+       (with-current-buffer surface
+         (and (not (ewm-skk--open-p)) (= (point-min) (point-max))))))
+
+(ert-deftest ewm-skk-tests/is-the-input-method ()
+  "`japanese-skk' in a surface buffer gets this package's input method."
+  (ewm-skk-tests--with-surface
+    (with-current-buffer surface
+      (should (eq input-method-function #'ewm-skk-input-method))
+      (deactivate-input-method)
+      (should-not (eq input-method-function #'ewm-skk-input-method)))))
+
+(ert-deftest ewm-skk-tests/romaji-commits-kana-once ()
+  "`k' shows as preedit, `a' commits one か."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "ka")
+    (should (equal (ewm-skk-tests--of 'preedit) '("k")))
+    (should (equal (ewm-skk-tests--of 'commit) '("か")))
+    (should (equal (ewm-skk-tests--preedit) ""))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/conversion-is-preedit-until-confirmed ()
+  "▽にほん → ▼日本 → C-j commits 日本 only, without marks or newline."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " ?\C-j)
+    (should (equal (ewm-skk-tests--of 'preedit)
+                   '("▽n" "▽に" "▽にh" "▽にほ" "▽にほn" "▽にほん" "▼日本")))
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should (equal (ewm-skk-tests--preedit) ""))
+    (should-not (ewm-skk-tests--of 'key))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/typing-on-confirms-the-candidate ()
+  "A kana after ▼ confirms the candidate first, as in Emacs."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " "ga")
+    (should (equal (ewm-skk-tests--of 'commit) '("日本" "が")))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/text-before-a-new-conversion-commits ()
+  "Confirmed kana is committed before a later conversion shows."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "ka" "Nihonn " ?\C-j)
+    (should (equal (seq-take (reverse ewm-skk-tests--sent) 3)
+                   '((preedit . "k") (commit . "か") (preedit . "▽n"))))
+    (should (equal (ewm-skk-tests--of 'commit) '("か" "日本")))))
+
+(ert-deftest ewm-skk-tests/previous-candidate ()
+  "`x' in ▼ steps back to the previous candidate."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Kanji  x" ?\C-j)
+    (should (equal (last (ewm-skk-tests--of 'preedit) 3)
+                   '("▼漢字" "▼感じ" "▼漢字")))
+    (should (equal (ewm-skk-tests--of 'commit) '("漢字")))))
+
+(ert-deftest ewm-skk-tests/candidate-list-reads-the-next-keys ()
+  "Keys behind the key opening the candidate list are read by it."
+  (ewm-skk-tests--with-surface
+    ;; The fifth space lists 合 会 逢 under a s d; s picks 会.
+    (ewm-skk-tests--type "Ai     s")
+    (should (equal (ewm-skk-tests--of 'commit) '("会")))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/okurigana ()
+  "KaKu converts with okurigana and commits 書く."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "KaKu" ?\C-j)
+    (should (member "▼書く" (ewm-skk-tests--of 'preedit)))
+    (should (equal (ewm-skk-tests--of 'commit) '("書く")))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/quit-steps-back-then-cancels ()
+  "C-g takes ▼ back to ▽, then drops the reading; nothing reaches the client."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " ?\C-g ?\C-g)
+    (should (equal (last (ewm-skk-tests--of 'preedit) 3)
+                   '("▼日本" "▽にほん" "")))
+    (should-not (ewm-skk-tests--of 'commit))
+    (should-not (ewm-skk-tests--of 'key))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/backspace-edits-the-reading ()
+  "Backspace edits a pending reading, and reaches the client otherwise."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Kak" 'backspace 'backspace ?\C-g 'backspace)
+    (should (equal (last (ewm-skk-tests--of 'preedit) 3) '("▽か" "▽" "")))
+    (should (equal (ewm-skk-tests--of 'key) '(22)))
+    (should-not (ewm-skk-tests--of 'commit))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/return-confirms-then-types-return ()
+  "Return in ▼ commits the candidate and reaches the client as Return."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " 'return)
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should (equal (ewm-skk-tests--of 'key) '(36)))
+    (should (ewm-skk-tests--clean surface))
+    ;; With nothing composing it is just Return.
+    (ewm-skk-tests--type 'return)
+    (should (equal (ewm-skk-tests--of 'key) '(36 36)))
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))))
+
+(ert-deftest ewm-skk-tests/egg-like-newline-only-confirms ()
+  "With `skk-egg-like-newline', Return in ▼ confirms without a Return."
+  (ewm-skk-tests--with-surface
+    (let ((skk-egg-like-newline t))
+      (ewm-skk-tests--type "Nihonn " 'return))
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should-not (ewm-skk-tests--of 'key))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/newline-and-indent-acts-as-newline ()
+  "Return bound to `newline-and-indent' confirms like `newline' does."
+  (ewm-skk-tests--with-surface
+    (with-current-buffer surface
+      (use-local-map (let ((map (make-sparse-keymap)))
+                       (set-keymap-parent map (current-local-map))
+                       (keymap-set map "RET" #'newline-and-indent)
+                       map)))
+    (ewm-skk-tests--type "Nihonn " 'return)
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should (equal (ewm-skk-tests--of 'key) '(36)))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/other-keys-confirm-and-reach-the-client ()
+  "A key DDSKK has no use for confirms the conversion, then reaches the client."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " 'left)
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should (equal (ewm-skk-tests--of 'key) '(113)))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/shortcuts-pass-when-idle ()
+  "Control keys reach the client when nothing is composing."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type ?\C-c)
+    (should (equal (ewm-skk-tests--of 'key) '(99)))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/keys-after-the-conversion-start-anew ()
+  "Keys behind a confirmed conversion compose on their own."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " 'left "ka")
+    (should (equal (ewm-skk-tests--of 'commit) '("日本" "か")))
+    (should (equal (ewm-skk-tests--of 'key) '(113)))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/field-going-away-drops-the-conversion ()
+  "A field going away mid-conversion drops the reading, committing nothing."
+  (ewm-skk-tests--with-surface
+    (let ((ewm-skk-tests--on-starve #'ewm--handle-text-input-deactivated))
+      (ewm-skk-tests--type "Nihon"))
+    (should-not (ewm-skk-tests--of 'commit))
+    (should (equal (ewm-skk-tests--preedit) ""))
+    (should (ewm-skk-tests--clean surface))
+    (ewm--handle-text-input-activated)
+    (ewm-skk-tests--type "a")
+    (should (equal (ewm-skk-tests--of 'commit) '("あ")))))
+
+(ert-deftest ewm-skk-tests/mode-off-leaves-keys-alone ()
+  "With `ewm-skk-mode' off DDSKK goes back to its own `input-method-function'."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-mode -1)
+    (with-current-buffer surface
+      (should-not (eq input-method-function #'ewm-skk-input-method)))
+    (ewm-skk-mode 1)
+    (with-current-buffer surface
+      (should (eq input-method-function #'ewm-skk-input-method)))))
+
+;;; DDSKK turned on as `skk-mode'
+
+(ert-deftest ewm-skk-tests/bare-skk-mode-is-the-input-method ()
+  "`skk-mode' on its own (C-x j) turns the input method on and off with it."
+  (ewm-skk-tests--with-surface
+    (with-current-buffer surface
+      (deactivate-input-method)
+      (should-not skk-mode)
+      (skk-mode 1)
+      (should (equal current-input-method "japanese-skk"))
+      (should (eq input-method-function #'ewm-skk-input-method)))
+    (ewm-skk-tests--type "ka")
+    (should (equal (ewm-skk-tests--of 'commit) '("か")))
+    (with-current-buffer surface
+      (skk-mode -1)
+      (should-not current-input-method)
+      (should-not (eq input-method-function #'ewm-skk-input-method)))))
+
+;;; The user's emulations and `ewm-mode-map' keys
+
+(defmacro ewm-skk-tests--emulating (&rest body)
+  "Run BODY with the surface emulating Emacs keys, and EWM running."
+  (declare (indent 0) (debug t))
+  `(let ((ewm--module-mode t)
+         (ewm-skk-tests--intercepts nil)
+         (ewm-mode-map (copy-keymap ewm-mode-map)))
+     (with-current-buffer surface
+       (setq-local ewm-surface-emulate-keys
+                   '(("C-m" . "<return>") ("C-g" . "<escape>")
+                     ("C-h" . "<backspace>") ("C-f" . "<right>"))))
+     ,@body))
+
+(ert-deftest ewm-skk-tests/emulations-are-lifted-while-converting ()
+  "A conversion lifts the surface's emulations, and gives them back after."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (ewm-skk-tests--type "Nihonn " ?\C-j)
+      (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+      ;; Lifted for the conversion, then restored: two resends.
+      (should (= (length ewm-skk-tests--intercepts) 2))
+      ;; C-h goes from the emulations and from `ewm-mode-map' alike.
+      (should-not (member "C-h" (cadr ewm-skk-tests--intercepts)))
+      (should (member "C-h" (car ewm-skk-tests--intercepts)))
+      (should-not (member "C-f" (cadr ewm-skk-tests--intercepts)))
+      (should (member "C-f" (car ewm-skk-tests--intercepts)))
+      (with-current-buffer surface
+        (should (assoc "C-h" ewm-surface-emulate-keys))))))
+
+(ert-deftest ewm-skk-tests/emulated-backspace-edits-the-reading ()
+  "C-h emulating Backspace deletes in the reading while converting."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (ewm-skk-tests--type "Kak" ?\C-h ?\C-g)
+      (should (member "▽か" (ewm-skk-tests--of 'preedit)))
+      (should-not (ewm-skk-tests--of 'key))
+      (should-not (ewm-skk-tests--of 'commit))
+      (should (ewm-skk-tests--clean surface)))))
+
+(ert-deftest ewm-skk-tests/command-key-confirms-in-the-conversion ()
+  "C-j bound in `ewm-mode-map' reaches DDSKK mid-conversion and confirms."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " '(:command "C-j"))
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should-not (ewm-skk-tests--of 'key))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/other-command-keys-run-after-the-conversion ()
+  "A command key DDSKK has no use for confirms, then goes to the command loop."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--type "Nihonn " '(:command "s-x") "ka")
+    (should (equal (ewm-skk-tests--of 'commit) '("日本" "か")))
+    (should (equal unread-command-events '((t . ?\s-x))))
+    (setq unread-command-events nil)
+    (should (ewm-skk-tests--clean surface))))
+
+;;; Keys EWM would take first, and DDSKK's minibuffer
+
+(ert-deftest ewm-skk-tests/mode-map-keys-are-lifted-while-converting ()
+  "`ewm-mode-map' keys DDSKK binds, or the surface emulates, go only while
+a conversion is open."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-h" help-map)
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (keymap-set ewm-mode-map "s-x" #'forward-char)
+      (ewm-skk-tests--type "Nihon" ?\C-h ?\C-j)
+      (should (equal (ewm-skk-tests--of 'commit) '("にほ")))
+      (let ((lifted (cadr ewm-skk-tests--intercepts))
+            (restored (car ewm-skk-tests--intercepts)))
+        (should (member "s-x" lifted))
+        (should-not (member "C-h" lifted))
+        (should-not (member "C-j" lifted))
+        (should (member "C-h" restored))
+        (should (member "C-j" restored))))))
+
+(ert-deftest ewm-skk-tests/minibuffer-holds-the-composition ()
+  "DDSKK's minibuffer clears the preedit, keeps the composition, and the
+reading shows again once the field is back."
+  (ewm-skk-tests--with-surface
+    (with-current-buffer surface
+      (let ((ewm-skk--reading surface)
+            (ewm-skk--depth (minibuffer-depth))
+            (ewm-skk--lent nil)
+            (ewm-im--composing 10))
+        (setq ewm-skk--preedit "▼日本")
+        (let ((after-change-functions nil)) (insert "▼日本"))
+        (cl-letf (((symbol-function 'minibuffer-depth)
+                   (lambda () (1+ ewm-skk--depth))))
+          (ewm-skk--minibuffer-setup)
+          (should ewm-skk--lent)
+          (should (equal (ewm-skk-tests--preedit) ""))
+          ;; The field loses focus while the minibuffer is open.
+          (ewm--handle-text-input-deactivated)
+          (should (eql ewm-im--composing 10))
+          (should-not unread-command-events))
+        ;; Back from the minibuffer, the field gets its focus back.
+        (ewm--handle-text-input-activated)
+        (should-not ewm-skk--lent)
+        (should (equal (ewm-skk-tests--preedit) "▼日本"))
+        ;; Later, the field going away ends the composition as before.
+        (ewm--handle-text-input-deactivated)
+        (should-not ewm-im--composing)
+        (let ((after-change-functions nil)) (erase-buffer))))))
+
+(provide 'ewm-skk-tests)
+;;; ewm-skk-tests.el ends here
