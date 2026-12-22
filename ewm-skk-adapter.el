@@ -66,6 +66,15 @@ Point before the mark (▽/▼) is outside, as in an Emacs buffer."
                 (substring text at))
       text)))
 
+(defun ewm-skk--preedit-cursor ()
+  "Where point is in `ewm-skk--preedit-text', as a character offset.
+The pending romaji shows before point, as in an Emacs buffer."
+  (let ((at (- (point) (point-min))))
+    (if-let* ((prefix (ewm-skk--prefix))
+              ((<= (overlay-start skk-prefix-overlay) (point))))
+        (+ at (length prefix))
+      at)))
+
 (defun ewm-skk--text-p (key)
   "Non-nil for a KEY DDSKK reads as text."
   (and (characterp key) (>= key ?\s) (/= key 127)))

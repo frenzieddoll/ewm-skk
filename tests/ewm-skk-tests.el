@@ -323,6 +323,28 @@ its preedit, so point stays at the end and typing goes on there."
     (should-not (ewm-skk-tests--of 'key))
     (should (ewm-skk-tests--clean surface))))
 
+(ert-deftest ewm-skk-tests/moving-inside-where-the-field-shows-a-cursor ()
+  "Where the field shows a cursor in its preedit (XIM on the spot), a move
+inside the conversion stays, the preedit says where point is, and typing
+goes on there, as in an Emacs buffer."
+  (ewm-skk-tests--with-surface
+    (let* ((cursors nil)
+           (ewm-im-functions
+            (list (lambda (op text _surface-id)
+                    (pcase op
+                      ('ewm-xim-preedit-cursor t)
+                      ('preedit
+                       (push (cons (substring-no-properties text)
+                                   (and (not (string-empty-p text))
+                                        (get-text-property 0 'ewm-xim-cursor text)))
+                             cursors)
+                       nil))))))
+      (ewm-skk-tests--type "Nihonn" 'left "ka" ?\C-j)
+      (should (equal (seq-take cursors 4)
+                     '(("▽にほかん" . 4) ("▽にほkん" . 4) ("▽にほん" . 3) ("▽にほん" . 4)))))
+    (should (equal (ewm-skk-tests--of 'commit) '("にほかん")))
+    (should (ewm-skk-tests--clean surface))))
+
 (ert-deftest ewm-skk-tests/leaving-the-conversion-drops-it ()
   "A move out of the conversion (C-a, Home) drops it, since the app's
 cursor cannot follow point; nothing is committed or typed."

@@ -27,8 +27,9 @@
 ;; the app can show it (ewm-skk-keys.el, docs/rewrite-plan.org): DDSKK's
 ;; keys run; a key that moves point out of the conversion drops it, one
 ;; that moves inside stays only where the field shows a cursor in its
-;; preedit; an `ewm-mode-map' command runs with the conversion kept; any
-;; other key does nothing.
+;; preedit (an X client through ewm-xim, which this package tells where
+;; point is); an `ewm-mode-map' command runs with the conversion kept;
+;; any other key does nothing.
 ;;
 ;; The compositor applies a surface's `ewm-surface-emulate-keys' and
 ;; `ewm-mode-map' before any input method sees a key, so C-h emulating
@@ -120,8 +121,12 @@
 
 (defun ewm-skk--shows-cursor-p ()
   "Non-nil when the field shows a cursor inside its preedit.
-None does yet: docs/rewrite-plan.org, step 5."
-  nil)
+An on-the-spot XIM field does, through ewm-xim; a Wayland field cannot
+yet (EWM puts the preedit cursor at the end)."
+  (and ewm-skk--surface-id
+       (run-hook-with-args-until-success 'ewm-im-functions
+                                         'ewm-xim-preedit-cursor nil
+                                         ewm-skk--surface-id)))
 
 ;;; Emulations
 
@@ -167,9 +172,13 @@ None does yet: docs/rewrite-plan.org, step 5."
 ;;; The client
 
 (defun ewm-skk--show (surface-id)
-  "Show SURFACE-ID's client the current buffer's unconfirmed text."
+  "Show SURFACE-ID's client the current buffer's unconfirmed text.
+Where the field shows a cursor in its preedit, the text says where point
+is (ewm-xim's `ewm-xim-cursor')."
   (let ((text (ewm-skk--preedit-text)))
-    (unless (equal text ewm-skk--preedit)
+    (when (and (not (string-empty-p text)) (ewm-skk--shows-cursor-p))
+      (put-text-property 0 1 'ewm-xim-cursor (ewm-skk--preedit-cursor) text))
+    (unless (equal-including-properties text ewm-skk--preedit)
       (setq ewm-skk--preedit text)
       (ewm-im-preedit text surface-id))))
 
