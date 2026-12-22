@@ -299,8 +299,12 @@ field's queued keys are through."
 
 (defun ewm-skk--next ()
   "The next key, with non-nil when it came from the field: (KEY . FIELD)."
-  (let ((field (eq (car-safe (car unread-command-events)) 'no-record)))
-    (cons (read-event) field)))
+  (let ((queued (eq (car-safe (car unread-command-events)) 'no-record))
+        (raw (length ewm-im--raw))
+        (key (read-event)))
+    ;; At typing speed the field's key comes while `read-event' waits:
+    ;; EWM queues it, and its raw event, only then.
+    (cons key (or queued (> (length ewm-im--raw) raw)))))
 
 (defun ewm-skk--minibuffer-setup ()
   "Clear the field's preedit before DDSKK's minibuffer takes the keyboard.
