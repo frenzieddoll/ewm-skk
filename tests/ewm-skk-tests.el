@@ -293,6 +293,19 @@ They all arrive before the command loop runs the first, as a burst does."
     (should (equal (ewm-skk-tests--of 'key) '(113)))
     (should (ewm-skk-tests--clean surface))))
 
+(ert-deftest ewm-skk-tests/keys-typed-while-waiting-reach-the-client ()
+  "A key the field sends while DDSKK waits for one is still the field's.
+At typing speed it arrives during the wait, not queued before it."
+  (ewm-skk-tests--with-surface
+    (let ((ewm-skk-tests--on-starve
+           (lambda ()
+             (setq ewm-skk-tests--on-starve nil)
+             (ewm-im-key (ewm-skk-tests--event 'left)))))
+      (ewm-skk-tests--type "Nihonn "))
+    (should (equal (ewm-skk-tests--of 'commit) '("日本")))
+    (should (equal (ewm-skk-tests--of 'key) '(113)))
+    (should (ewm-skk-tests--clean surface))))
+
 (ert-deftest ewm-skk-tests/shortcuts-pass-when-idle ()
   "Control keys reach the client when nothing is composing."
   (ewm-skk-tests--with-surface
