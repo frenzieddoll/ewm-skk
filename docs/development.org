@@ -1,0 +1,67 @@
+#+TITLE: ewm-skk の開発の決まり
+#+DATE: 2026-12-23
+#+LANGUAGE: ja
+#+OPTIONS: toc:nil num:nil
+
+* ブランチ
+| ブランチ | 役割 | 誰が入れるか | force push |
+|----------+------+--------------+------------|
+| =main= | 公開用。package-vc と leaf の =:vc= は、指定がなければリモートの既定ブランチ（main）を入れる | リリースと hotfix の merge だけ。直接 commit しない | しない |
+| =develop= | 開発の統合先。いつでも ERT が通る | feature と hotfix の merge | しない |
+| =feature/<名前>= | 1 つの変更。 =develop= から切る | 自分 | してよい（ =--force-with-lease= ） |
+| =hotfix/<名前>= | 公開版の急ぎの修正。 =main= から切る | 自分 | してよい |
+
+- =<名前>= は英小文字とハイフン（ =feature/command-loop= 、 =feature/document-mirror= ）。
+- スパイク（試すだけで、結論が出たら捨てるコード）は =feature/spike-<名前>= に置き、 =develop= に merge しない。結論は docs/ に書く。
+- feature は基本ローカル。別の機械で続けるときや CI で試したいときだけリモートに push する。merge したら、ローカルとリモートの両方から消す。
+- =release/*= ブランチは作らない（1 人で開発し、パッケージが小さいため）。リリースの準備は =develop= の上でする。
+
+* 流れ
+** feature を develop に入れる
+1. =git switch -c feature/<名前> develop=
+2. 作業する。テストは変更と同じコミットに入れる。
+3. =develop= が進んでいたら =git rebase develop= 。
+4. 「検査」の develop 向けを通す。
+5. =git switch develop && git merge --no-ff feature/<名前>= 。merge のコミットの本文に、何を変えたかを 1〜3 行で書く。
+6. =git push origin develop= 、feature を消す。
+
+** リリース（develop を main に入れる）
+1. =develop= で、ewm-skk.el の =Version:= を上げ、README の変わったところを直すコミットを作る。
+2. 「検査」の main 向けを通す。
+3. =git switch main && git merge --no-ff develop= 。
+4. 注釈付きのタグ: =git tag -a vX.Y.Z -m "ewm-skk X.Y.Z"= 。タグのメッセージに、live テストの結果の場所と数（PASS/FAIL/XFAIL）を書く。
+5. =git push origin main vX.Y.Z develop= 。
+
+** hotfix
+1. =git switch -c hotfix/<名前> main= 、直す、テストを足す。
+2. =Version:= のパッチ番号を上げ、 =main= に =--no-ff= で merge してタグを打つ。
+3. 同じ hotfix を =develop= にも merge する。
+
+* 版の番号
+- SemVer。1.0 までは =0.MINOR.PATCH= で、機能を足したり動きを変えたりしたら MINOR、修正だけなら PATCH。
+- ewm-skk.el の =Version:= ヘッダーとタグを一致させる。
+
+* コミット
+- メッセージは英語。Conventional Commits の形（ =feat:= 、 =fix:= 、 =docs:= 、 =test:= 、 =refactor:= 、 =chore:= ）。本文には、何をなぜ変えたかを書く。
+- 1 つのコミットに 1 つの変更。整形だけの変更は分ける。
+- 生成したファイル（ =*.elc= 、テストの実行結果）は入れない。
+
+* 検査
+** develop に入れる前
+- ERT がすべて通る:
+  =EWM_DIR=<EWM の木> emacs -Q -batch -L . -l tests/ewm-skk-tests.el -f ert-run-tests-batch-and-exit </dev/null=
+  （XIM のテストは ewm-xim のテストの後に読み込む。README の Tests）
+- バイトコンパイルで警告が出ない（package-vc はインストールのときにコンパイルする）。
+- 動きを変えたときは、関係する live のシナリオ（ =tests/live/run-live.sh= に =LIVE_ONLY= など）を通す。
+
+** main に入れる前
+- 上のすべてに加えて、live テストの全体（ =tests/live/run-live.sh= を空いている TTY から）を通す。前のリリースと比べて新しい FAIL がない。
+  既知の失敗は scenarios.py の =xfail= に理由と一緒に書いてあるものだけ。
+
+* リモート
+- =origin= は Codeberg（本家）。push すると GitHub のミラーにも送る（ =origin= の 2 つ目の push URL）。
+- Codeberg の既定ブランチは =main= のままにする。
+- push するのは =main= 、 =develop= 、タグ。feature は必要なときだけ（上の「ブランチ」）。
+
+* 文書
+- 計画と経緯は docs/ に日本語で書く（docs/rewrite-plan.org など）。README は英語で、利用者向け。
