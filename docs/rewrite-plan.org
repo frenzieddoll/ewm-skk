@@ -143,7 +143,7 @@ bridge の ddskk-upstream-bugs.org と ddskk-engine-adapter.el から、IME の�
   ライセンスはどちらも GPL-3.0-or-later、作者も同じ。
 
 * 進め方
-1. SPIKE コマンドループの 2 案（A キーボードマクロ、B =recursive-edit= ）を、EWM の中で小さく試して決める。
+1. SPIKE コマンドループの 2 案（A キーボードマクロ、B =recursive-edit= ）を、EWM の中で小さく試して決める。バッチでは A（「スパイクの結果」）。実機は未確認。
 2. TODO ewm-skk-loop.el と ewm-skk-adapter.el。今の機能（かな、変換、送り、候補一覧、辞書登録、削除）が、写しなしで今と同じに動く。live の全シナリオで回帰がない。
 3. TODO 辞書登録でフォーカスを移さない。B のバグ（XIM で中止できない）が直る。
 4. TODO 変換中の intercept の一覧を先に作る。C の取りこぼしを測り直す。
@@ -183,6 +183,11 @@ bridge: 何もしない（「変換中に DDSKK の使わないキー（↑↓�
 - 写しがないとき: 何もしない（bridge と同じ）。今の「確定してアプリへ」はやめる。
   変換中は、そのサーフェスのエミュレーションもすべて外す（DDSKK のキーだけでなく）。外さないと、エミュレーションのキーがアプリに届いてしまう。
 
+** 変換中の ewm-mode-map のコマンドのキー（決定 2026-12-23）
+ewm-mode-map に割り当てた Emacs のコマンド（コンポジタが intercept して =(t . KEY)= で届くもの。テストでは s-x）は、
+Emacs のバッファと同じく、変換を開いたままそのコマンドを動かす。今の ewm-skk は確定してから動かしている。
+上の「グローバルなキー」と違い、写しがなくても捨てない（ウィンドウやワークスペースを切り替えるコマンドがあるため）。
+
 ** 写しがないときに ▽ の外へ出る移動（決定 2026-12-23）
 変換を破棄する。Emacs のバッファでは ▽ が残るが（上の ▽ C-a）、写しがないとアプリの文字の上を動けないため。
 
@@ -194,6 +199,25 @@ bridge: 何もしない（「変換中に DDSKK の使わないキー（↑↓�
 =ewm-im-surrounding= 、 =ewm-im-replace= 、 =ewm-im--composing= （変数）、 =ewm-im--raw= （変数）。
 新しく触る内部: =ewm-layout--build-frame-plist= （辞書登録のフォーカス）、 =ewm--send-intercept-keys= と =ewm--emulation-tables= （一覧を先に作る）。
 なくす advice: =ewm-im-stop= 、 =ewm--handle-text-input-activated= 。 =ewm--mode-map-entries= は一覧を先に作る形で残るかもしれない。
+
+* スパイクの結果
+** コマンドループ（2026-12-23、feature/spike-command-loop cee94e3、バッチのみ）
+tests/spike/command-loop.el で =ewm-skk-input-method= を差し替え、今の ERT 26 件を流した。
+| 案 | 結果 |
+|----+------|
+| A. キーボードマクロ | 21 件が通る。落ちる 5 件は、決めた動きへの変化（▼ の Left は何もしない 3 件、C-h をエミュレーションでなく Emacs の読み替えで扱う 1 件）と、上の ewm-mode-map のコマンドのキー（1 件） |
+| B. =recursive-edit= | A と同じものは通るが、変換が開いたままキーが尽きるテスト 2 件で止まる。ハーネスのエラーで =post-command-hook= から関数が外れ、 =recursive-edit= が標準入力を待ち続ける |
+
+分かったこと:
+- キーボードマクロのコマンドループは、マクロのキーより先に =unread-command-events= を読む。EWM が並べた後続のキーが最初のキーより先に動くので、
+  後続のキーは自前の列に移し、コマンドの間（ =pre-command-hook= ）だけ =unread-command-events= に戻す（コマンドの中の =read-event= 、候補一覧のため）。
+- =key-translation-map= ・ =local-function-key-map= の読み替えが、そのまま効く。ユーザーの init.el は C-h を DEL に読み替えているので、
+  エミュレーションに頼らなくても ▽ で C-h が読みを消す。「DDSKK が使うキーか」の判定も、読み替えた後のキーでする。
+- エラーと C-g は =command-execute= への advice で 1 コマンドずつ受け止める（bridge と同じ）。
+- B はフックが一度エラーになると Emacs が抜けられなくなる。A はマクロが終わるだけで済む。
+
+暫定の結論: A で進める。実機（再表示、ミニバッファと候補一覧の表示、keyboard capture とのぶつかり）は未確認。
+確かめ方: =LIVE_LOAD=$PWD/tests/spike/command-loop.el SPIKE_VARIANT=a LIVE_ONLY='^skk-' LIVE_TARGETS=gtk-x11,brave tests/live/run-live.sh=
 
 * 本家に提案したいこと（実績を積んでから）
 出すのは、ewm-skk で使い続けて問題がないと分かってから。それまでは ewm-skk の中で advice する。
