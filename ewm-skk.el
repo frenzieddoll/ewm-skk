@@ -17,19 +17,25 @@
 ;; that edit the buffer, so EWM would commit the raw romaji.
 ;;
 ;; `ewm-skk-mode' gives a surface buffer in `japanese-skk' an
-;; `input-method-function' that runs each key as the DDSKK command it is
-;; bound to, as the command loop would, and goes on reading keys while a
-;; conversion (▽/▼) or a romaji prefix is open.  Text DDSKK confirms is
-;; committed at once, the rest shows as preedit.  A key DDSKK has no
-;; command for confirms the conversion and goes back to the client.
+;; `input-method-function' that runs Emacs's own command loop on the key,
+;; and on the keys that follow while a conversion (▽/▼) or a romaji
+;; prefix is open (ewm-skk-loop.el).  DDSKK runs as in an Emacs buffer,
+;; with the user's own key translation and settings.  Text DDSKK confirms
+;; is committed at once, the rest shows as preedit.
+;;
+;; Mid-conversion, a key does what it does in an Emacs buffer as far as
+;; the app can show it (ewm-skk-keys.el, docs/rewrite-plan.org): DDSKK's
+;; keys run; a key that moves point out of the conversion drops it, one
+;; that moves inside stays only where the field shows a cursor in its
+;; preedit; an `ewm-mode-map' command runs with the conversion kept; any
+;; other key does nothing.
 ;;
 ;; The compositor applies a surface's `ewm-surface-emulate-keys' and
 ;; `ewm-mode-map' before any input method sees a key, so C-h emulating
 ;; Backspace would delete in the client, and C-h as the help prefix would
 ;; take the keyboard to Emacs.  While a conversion is open the surface's
 ;; own emulations are lifted, and so are the `ewm-mode-map' keys DDSKK
-;; binds or the surface emulates; a key DDSKK has no command for runs as
-;; the key it emulates (C-h as Backspace).
+;; takes or the surface emulates.
 ;;
 ;; DDSKK's own minibuffer (registering a word, purging one) takes the
 ;; keyboard from the field, which then loses focus.  The client would
@@ -41,7 +47,8 @@
 ;; needs EWM's `ewm-im' relay (EWM PR #269), and for the last two
 ;; points it advises EWM internals (`ewm--mode-map-entries',
 ;; `ewm-im-stop', `ewm--handle-text-input-activated'), so an EWM update
-;; can break it.
+;; can break it.  `ewm-skk-reset' puts everything back should a
+;; conversion get stuck.
 ;;
 ;; Usage:
 ;;   (require 'ewm-skk)
@@ -55,41 +62,17 @@
 (require 'cl-lib)
 (require 'ewm-im)
 (require 'ewm-input)
+(require 'ewm-skk-adapter)
+(require 'ewm-skk-keys)
+(require 'ewm-skk-loop)
 
 (defvar skk-mode)
-(defvar skk-henkan-mode)
-(defvar skk-henkan-start-point)
-(defvar skk-prefix-overlay)
-(declare-function skk-henkan-inactivate "skk")
-(declare-function skk-henkan-off-by-quit "skk")
-(declare-function skk-erase-prefix "skk-macs")
-(declare-function skk-kakutei "skk")
-
-(defcustom ewm-skk-commands
-  '(keyboard-quit newline delete-backward-char backward-delete-char-untabify
-    self-insert-command)
-  "Non-SKK commands a key may run while a conversion is under way.
-Commands named skk-* always run.  Any other key confirms the conversion,
-then goes to the client."
-  :type '(repeat symbol)
-  :group 'ewm-input-methods)
-
-(defconst ewm-skk--key-translations
-  '((backspace . ?\d) (return . ?\r) (kp-enter . ?\r) (tab . ?\t)
-    (escape . ?\e) (delete . ?\d))
-  "Function keys as the ASCII keys `local-function-key-map' turns them into.")
-
-(defconst ewm-skk--command-remaps '((newline-and-indent . newline))
-  "Commands run as another one: a text field does its own indenting.")
-
-(defconst ewm-skk--marks '(?▽ ?▼)
-  "Characters DDSKK puts before the text it is converting.")
 
 (defconst ewm-skk--abort 'ewm-im--abort
   "The event EWM queues when the field goes away mid-composition.")
 
-(defvar-local ewm-skk--last-command nil
-  "The `this-command' of the last key DDSKK ran in this surface buffer.")
+(defconst ewm-skk--leaving-events '(ewm-focus-change ewm-im--key)
+  "Events, other than keys, that end a conversion: focus went elsewhere.")
 
 (defvar-local ewm-skk--preedit ""
   "Text last shown as preedit for this surface buffer's field.")
@@ -103,89 +86,29 @@ then goes to the client."
 (defvar ewm-skk--reading nil
   "Surface buffer this input method reads keys for, else nil.")
 
+(defvar ewm-skk--surface-id nil
+  "Surface id of the field `ewm-skk--reading' serves.")
+
 (defvar ewm-skk--depth 0
   "Minibuffer depth when the input method started reading.")
 
 (defvar ewm-skk--lent nil
   "Non-nil once DDSKK's minibuffer took the keyboard from the field.")
 
+(defvar ewm-skk--hand-back nil
+  "Field keys to type into the client after the session, newest first.")
 
-;;; State
+(defvar ewm-skk--motion nil
+  "Point before the motion key the command loop runs now, else nil.")
 
-(defun ewm-skk--prefix ()
-  "The romaji DDSKK is still reading, as displayed, or nil."
-  (when-let* ((ov (bound-and-true-p skk-prefix-overlay))
-              ((overlayp ov))
-              ((eq (overlay-buffer ov) (current-buffer)))
-              (text (overlay-get ov 'after-string))
-              ((not (string-empty-p text))))
-    text))
+;;; Keys
 
-(defun ewm-skk--open-p ()
-  "Non-nil while DDSKK converts or reads romaji in the current buffer."
-  (or (bound-and-true-p skk-henkan-mode) (ewm-skk--prefix)))
-
-(defun ewm-skk--boundary ()
-  "Position before which the current buffer's text is confirmed."
-  (let ((start (and (bound-and-true-p skk-henkan-mode)
-                    (markerp skk-henkan-start-point)
-                    (marker-position skk-henkan-start-point))))
-    (cond ((null start) (point-max))
-          ((memq (char-before start) ewm-skk--marks) (1- start))
-          (t start))))
-
-(defun ewm-skk--preedit-text ()
-  "The current buffer's unconfirmed text with the pending romaji in place."
-  (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-    (if-let* ((prefix (ewm-skk--prefix))
-              (at (- (overlay-start skk-prefix-overlay) (point-min)))
-              ((<= 0 at (length text))))
-        (concat (substring text 0 at) (substring-no-properties prefix)
-                (substring text at))
-      text)))
-
-(defun ewm-skk--text-p (key)
-  "Non-nil for a KEY DDSKK reads as text."
-  (and (characterp key) (>= key ?\s) (/= key 127)))
-
-;;; Emulations
-
-(defun ewm-skk--send-intercepts ()
-  "Tell the compositor which keys to intercept now."
-  (when (bound-and-true-p ewm--module-mode)
-    (ewm--send-intercept-keys)))
-
-(defun ewm-skk--lift-emulations ()
-  "Lift the current surface's intercepted keys DDSKK needs while converting."
-  (unless (eq ewm-skk--lifted (current-buffer))
-    (setq ewm-skk--lifted (current-buffer))
-    (when (and (local-variable-p 'ewm-surface-emulate-keys)
-               ewm-surface-emulate-keys)
-      (setq ewm-skk--emulations ewm-surface-emulate-keys)
-      (setq-local ewm-surface-emulate-keys nil))
-    (ewm-skk--send-intercepts)))
-
-(defun ewm-skk--restore-emulations ()
-  "Give the current surface back the keys lifted from it."
-  (when (eq ewm-skk--lifted (current-buffer))
-    (setq ewm-skk--lifted nil)
-    (when ewm-skk--emulations
-      (setq-local ewm-surface-emulate-keys ewm-skk--emulations)
-      (setq ewm-skk--emulations nil))
-    (ewm-skk--send-intercepts)))
-
-(defun ewm-skk--needs-p (event)
-  "Non-nil when the converting surface wants EVENT for DDSKK."
-  (or (ewm-skk--emulated event)
-      (ewm-skk--skk-command-p (ewm-skk--binding event))))
-
-(defun ewm-skk--mode-map-entries (entries)
-  "ENTRIES of `ewm-mode-map' without those the converting surface needs."
-  (if-let* ((buf ewm-skk--lifted)
-            ((buffer-live-p buf)))
-      (with-current-buffer buf
-        (seq-remove (lambda (entry) (ewm-skk--needs-p (car entry))) entries))
-    entries))
+(defun ewm-skk--key-use (key)
+  "What KEY does mid-conversion in the current buffer, as `ewm-skk--use'.
+`ewm-mode-map' is EWM's, not DDSKK's."
+  (let ((ewm-skk-keys-other-maps
+         (if (boundp 'ewm-mode-map) (list ewm-mode-map))))
+    (ewm-skk--use key)))
 
 (defun ewm-skk--emulated (key)
   "The key KEY emulates on this surface, when it is a single key, else nil."
@@ -195,53 +118,53 @@ then goes to the client."
            return (let ((keys (key-parse to)))
                     (and (= (length keys) 1) (aref keys 0)))))
 
-;;; Running keys
+(defun ewm-skk--shows-cursor-p ()
+  "Non-nil when the field shows a cursor inside its preedit.
+None does yet: docs/rewrite-plan.org, step 5."
+  nil)
 
-(defun ewm-skk--binding (key)
-  "The command KEY runs in the current buffer, or nil."
-  (let* ((key (alist-get key ewm-skk--key-translations key))
-         (cmd (key-binding (vector key) t))
-         (cmd (alist-get cmd ewm-skk--command-remaps cmd)))
-    (and (commandp cmd) cmd)))
+;;; Emulations
 
-(defun ewm-skk--skk-command-p (cmd)
-  "Non-nil when CMD belongs to DDSKK or to `ewm-skk-commands'."
-  (and (symbolp cmd)
-       (or (string-prefix-p "skk-" (symbol-name cmd))
-           (memq cmd ewm-skk-commands))))
+(defun ewm-skk--send-intercepts ()
+  "Tell the compositor which keys to intercept now."
+  (when (bound-and-true-p ewm--module-mode)
+    (ewm--send-intercept-keys)))
 
-(defun ewm-skk--run-hook (hook)
-  "Run HOOK, reporting instead of raising its errors."
-  (condition-case err
-      (run-hooks hook)
-    (error (message "ewm-skk: %s: %s" hook (error-message-string err)))))
+(defun ewm-skk--lift-emulations ()
+  "Lift the current surface's intercepted keys while converting."
+  (unless (eq ewm-skk--lifted (current-buffer))
+    (setq ewm-skk--lifted (current-buffer))
+    (when (and (local-variable-p 'ewm-surface-emulate-keys)
+               ewm-surface-emulate-keys)
+      (setq ewm-skk--emulations ewm-surface-emulate-keys)
+      (setq-local ewm-surface-emulate-keys nil))
+    (ewm-skk--send-intercepts)))
 
-(defun ewm-skk--execute (key &optional cmd)
-  "Run CMD, else what KEY is bound to, in the current buffer.
-It runs as the command loop would, with KEY as the key that invoked it."
-  (let* ((event (alist-get key ewm-skk--key-translations key))
-         (cmd (or cmd (ewm-skk--binding key))))
-    (when cmd
-      (let ((last-command ewm-skk--last-command)
-            (this-command cmd)
-            (real-this-command cmd)
-            (this-original-command cmd)
-            (last-command-event event)
-            (last-nonmenu-event event)
-            (current-prefix-arg nil)
-            (deactivate-mark nil))
-        ;; DDSKK replays a key's original binding from `this-command-keys'.
-        (when (characterp event)
-          (set--this-command-keys (string event)))
-        (save-current-buffer
-          (ewm-skk--run-hook 'pre-command-hook)
-          (condition-case err
-              (command-execute cmd nil (vector event))
-            ;; DDSKK quits or errors where the command loop would beep.
-            (quit nil)
-            (error (message "%s" (error-message-string err))))
-          (ewm-skk--run-hook 'post-command-hook))
-        (setq ewm-skk--last-command this-command)))))
+(defun ewm-skk--restore-emulations ()
+  "Give the surface the keys lifted from it back."
+  (when-let* ((buf ewm-skk--lifted))
+    (setq ewm-skk--lifted nil)
+    (when (buffer-live-p buf)
+      (with-current-buffer buf
+        (when ewm-skk--emulations
+          (setq-local ewm-surface-emulate-keys ewm-skk--emulations)
+          (setq ewm-skk--emulations nil))))
+    (ewm-skk--send-intercepts)))
+
+(defun ewm-skk--needs-p (event)
+  "Non-nil when the converting surface wants EVENT from `ewm-mode-map'."
+  (or (ewm-skk--emulated event)
+      (ewm-skk--key-use event)))
+
+(defun ewm-skk--mode-map-entries (entries)
+  "ENTRIES of `ewm-mode-map' without those the converting surface needs."
+  (if-let* ((buf ewm-skk--lifted)
+            ((buffer-live-p buf)))
+      (with-current-buffer buf
+        (seq-remove (lambda (entry) (ewm-skk--needs-p (car entry))) entries))
+    entries))
+
+;;; The client
 
 (defun ewm-skk--show (surface-id)
   "Show SURFACE-ID's client the current buffer's unconfirmed text."
@@ -252,8 +175,8 @@ It runs as the command loop would, with KEY as the key that invoked it."
 
 (defun ewm-skk--flush (surface-id)
   "Commit to SURFACE-ID what DDSKK confirmed, and show the rest.
-Return the newline Return left at the end of the confirmed text, if any,
-so that the key can go to the client as a key instead."
+Return non-nil when Return left a newline at the end of the confirmed
+text: the key then goes to the client as a key instead."
   (let* ((end (ewm-skk--boundary))
          (text (buffer-substring-no-properties (point-min) end))
          (newline (string-suffix-p "\n" text)))
@@ -270,41 +193,98 @@ so that the key can go to the client as a key instead."
 (defun ewm-skk--abandon (surface-id)
   "Drop the current buffer's unfinished conversion without learning it.
 Clear SURFACE-ID's preedit too."
-  (condition-case err
-      (progn
-        (when (eq skk-henkan-mode 'active) (skk-henkan-inactivate))
-        (when (eq skk-henkan-mode 'on) (skk-henkan-off-by-quit))
-        (skk-erase-prefix 'clean))
-    (error (message "ewm-skk: %s" (error-message-string err))))
-  (let ((inhibit-modification-hooks t))
-    (erase-buffer))
+  (ewm-skk--drop-conversion)
   (unless (string-empty-p ewm-skk--preedit)
     (setq ewm-skk--preedit "")
     (ewm-im-preedit "" surface-id)))
 
-(defun ewm-skk--hand-back (key field)
-  "Give KEY back: to EWM, which types it into the client, when FIELD.
-Otherwise it is a command key, which the command loop runs once the
-field's queued keys are through."
-  (if field
-      (push (cons 'no-record key) unread-command-events)
-    (setq unread-command-events
-          (nconc unread-command-events (list (cons t key))))))
+;;; The session
 
-(defun ewm-skk--runs-p (key)
-  "Non-nil when DDSKK takes KEY: text, or a command of its mid-conversion."
-  (or (ewm-skk--text-p key)
-      (and (ewm-skk--open-p)
-           (ewm-skk--skk-command-p (ewm-skk--binding key)))))
+(defun ewm-skk--filter (event)
+  "What the session does with queued EVENT, as `ewm-skk-loop-run' wants."
+  (let ((key (if (memq (car-safe event) '(no-record t)) (cdr event) event)))
+    (cond
+     ((eq key ewm-skk--abort) 'abort)
+     ;; An `ewm-mode-map' key: its command runs, as in an Emacs buffer.
+     ((eq (car-safe event) t) (setq ewm-skk--motion nil) 'run)
+     ((not (eq (car-safe event) 'no-record))
+      (if (or (characterp event) (symbolp event)
+              (memq (car-safe event) ewm-skk--leaving-events))
+          ;; A key on an Emacs frame, or a focus change: the user went
+          ;; elsewhere.
+          'end
+        ;; Help echo, a frame's focus, and the like: theirs after the session.
+        'keep))
+     (t (with-current-buffer ewm-skk--reading
+          (pcase (ewm-skk--key-use key)
+            ('run (setq ewm-skk--motion nil) 'run)
+            ('motion (setq ewm-skk--motion (point)) 'run)))))))
 
-(defun ewm-skk--next ()
-  "The next key, with non-nil when it came from the field: (KEY . FIELD)."
-  (let ((queued (eq (car-safe (car unread-command-events)) 'no-record))
-        (raw (length ewm-im--raw))
-        (key (read-event)))
-    ;; At typing speed the field's key comes while `read-event' waits:
-    ;; EWM queues it, and its raw event, only then.
-    (cons key (or queued (> (length ewm-im--raw) raw)))))
+(defun ewm-skk--after-command ()
+  "After each command of the session: keep the field in step with DDSKK."
+  (with-current-buffer ewm-skk--reading
+    (let ((surface-id ewm-skk--surface-id)
+          (before (prog1 ewm-skk--motion (setq ewm-skk--motion nil))))
+      (when (and before (ewm-skk--open-p))
+        (cond ((not (ewm-skk--inside-p))
+               ;; The app's cursor cannot leave the preedit with point.
+               (ewm-skk--abandon surface-id))
+              ((not (ewm-skk--shows-cursor-p))
+               (goto-char before))))
+      (when (and ewm-skk--lent (= (minibuffer-depth) ewm-skk--depth))
+        ;; Back from DDSKK's minibuffer: an X client says nothing on
+        ;; getting focus back, unlike a Wayland field.
+        (setq ewm-skk--lent nil)
+        (setq ewm-skk--preedit ""))
+      (when (ewm-skk--flush surface-id)
+        (let ((fed (ewm-skk-loop-fed)))
+          (when (eq (car-safe fed) 'no-record)
+            (push fed ewm-skk--hand-back))))
+      (when (ewm-skk--open-p)
+        (ewm-skk--lift-emulations)))))
+
+(defun ewm-skk--continue-p ()
+  "Non-nil while the session goes on: a conversion is open."
+  (with-current-buffer ewm-skk--reading
+    (ewm-skk--open-p)))
+
+(defun ewm-skk-input-method (key)
+  "Run KEY, and the keys that follow while a conversion is open, in DDSKK.
+The `input-method-function' of a surface buffer in `japanese-skk'.
+What DDSKK confirms is committed as it goes, so the value is nil."
+  (let ((buffer (current-buffer))
+        (input-method-function nil)
+        ;; This method shows its own preedit, with the pending romaji.
+        (pre-redisplay-functions (remq 'ewm-im--preedit-sync
+                                       pre-redisplay-functions))
+        (ewm-skk--reading (current-buffer))
+        (ewm-skk--surface-id ewm-surface-id)
+        (ewm-skk--depth (minibuffer-depth))
+        (ewm-skk--lent nil)
+        (ewm-skk--hand-back nil)
+        (ewm-skk--motion nil)
+        (rest nil))
+    (setq ewm-skk--preedit "")
+    (unwind-protect
+        (if (not (or (ewm-skk--text-p key) (ewm-skk--open-p)))
+            (push (cons 'no-record key) ewm-skk--hand-back)
+          (setq rest (ewm-skk-loop-run buffer key
+                                       :filter #'ewm-skk--filter
+                                       :after #'ewm-skk--after-command
+                                       :continue #'ewm-skk--continue-p))
+          (when (eq rest 'no-window)
+            (message "ewm-skk: %s is in no window" (buffer-name buffer))
+            (setq rest nil)
+            (push (cons 'no-record key) ewm-skk--hand-back)))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer
+          ;; Leaving the conversion, or the field going, drops it.
+          (when (ewm-skk--open-p)
+            (ewm-skk--abandon ewm-skk--surface-id))))
+      (ewm-skk--restore-emulations)
+      (setq unread-command-events
+            (append (reverse ewm-skk--hand-back) rest unread-command-events)))
+    nil))
 
 (defun ewm-skk--minibuffer-setup ()
   "Clear the field's preedit before DDSKK's minibuffer takes the keyboard.
@@ -325,57 +305,27 @@ A client losing focus may keep its preedit as typed text."
 
 (defun ewm-skk--field-back (&rest _)
   "Show the reading again once the field DDSKK reads for has focus back."
-  (when (and ewm-skk--lent (buffer-live-p ewm-skk--reading)
+  (when (and (buffer-live-p ewm-skk--reading)
              (= (minibuffer-depth) ewm-skk--depth))
     (setq ewm-skk--lent nil)
     (with-current-buffer ewm-skk--reading
       (setq ewm-skk--preedit "")
       (ewm-skk--show ewm-surface-id))))
 
-(defun ewm-skk-input-method (key)
-  "Run KEY, and the keys that follow while a conversion is open, in DDSKK.
-The `input-method-function' of a surface buffer in `japanese-skk'.
-What DDSKK confirms is committed as it goes, so the value is nil."
-  (let ((surface-id ewm-surface-id)
-        (input-method-function nil)
-        ;; This method shows its own preedit, with the pending romaji.
-        (pre-redisplay-functions (remq 'ewm-im--preedit-sync
-                                       pre-redisplay-functions))
-        (ewm-skk--reading (current-buffer))
-        (ewm-skk--depth (minibuffer-depth))
-        (ewm-skk--lent nil)
-        (field t)
-        (more t))
-    (setq ewm-skk--preedit "")
-    (unwind-protect
-        (while more
-          (let ((run (cond ((eq key ewm-skk--abort) nil)
-                           ((ewm-skk--runs-p key) key)
-                           ((when-let* ((to (ewm-skk--emulated key))
-                                        ((ewm-skk--runs-p to)))
-                              to)))))
-            (cond
-             ((eq key ewm-skk--abort)
-              (ewm-skk--abandon surface-id)
-              (setq more nil))
-             (run
-              (ewm-skk--execute run)
-              (when (ewm-skk--flush surface-id)
-                (ewm-skk--hand-back key field))
-              (setq more (ewm-skk--open-p)))
-             (t
-              ;; Leaving the conversion for another key confirms it, as
-              ;; `C-j' does.
-              (when (ewm-skk--open-p)
-                (ewm-skk--execute ?\C-j #'skk-kakutei)
-                (ewm-skk--flush surface-id))
-              (ewm-skk--hand-back key field)
-              (setq more nil))))
-          (when more
-            (ewm-skk--lift-emulations)
-            (pcase-setq `(,key . ,field) (ewm-skk--next))))
-      (ewm-skk--restore-emulations))
-    nil))
+(defun ewm-skk-reset ()
+  "Put back everything ewm-skk changed for a conversion.
+For a conversion that got stuck: end the session, give the surface its
+emulations back and EWM its intercepts, and end the composition."
+  (interactive)
+  (ewm-skk-loop-reset)
+  (setq ewm-skk--lent nil)
+  (ewm-skk--restore-emulations)
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (and (bound-and-true-p ewm-surface-id) (ewm-skk--open-p))
+        (ewm-skk--abandon ewm-surface-id))))
+  (when (bound-and-true-p ewm-im--composing)
+    (ewm-im-stop ewm-im--composing)))
 
 ;;; Setup
 
