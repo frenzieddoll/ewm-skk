@@ -1,0 +1,212 @@
+#+TITLE: ewm-skk 書き直しの計画
+#+SUBTITLE: Emacs のバッファと同じ DDSKK を、EWM のサーフェスで
+#+DATE: 2026-12-23
+#+LANGUAGE: ja
+#+OPTIONS: toc:2 num:t
+#+STARTUP: overview
+#+TODO: TODO(t) SPIKE(s) WAIT(w) | DONE(d) CANCELLED(c)
+
+* 目的と原則
+** 目的
+DDSKK の設定（~/.emacs.d の skk の設定）だけで、EWM のサーフェス（Wayland の text-input-v3、ewm-xim を通した X のクライアント）の入力欄でも、
+Emacs のバッファと同じ動きをする。
+
+** 原則
+- 基準は Emacs のバッファでの DDSKK。live テストの =ref= （Emacs のバッファ）の結果を期待値とする。
+- DDSKK がすることは DDSKK にさせる。ewm-skk は、キーを渡し、DDSKK がバッファに作ったものをアプリに写すだけにする。
+- Emacs のバッファと違ってよいのは、アプリの側で成り立たないところだけ（文書の写しがないときなど）。違いには理由とテストを付ける。
+- ddskk-bridge（~/projects/rust/ddskk-bridge）の考え方とコードを借りるが、依存しない（2026-12-23 の判断）。
+  ただし、後で共通のエンジン（ddskk-engine）にまとめられるように作る（「後の統合への備え」）。
+- Windows の制約のための作り込みは借りない。ESC を C-g として扱う処理（ =ddskk-engine-key= の =keyboard-quit= の読み替え）は入れない。
+  ▽ の中の移動も、bridge の =ddskk-engine--composition-motion= を真似るのではなく、Emacs のコマンドがバッファの写しの上でそのまま動くことで実現する。
+
+* 今の作りの問題
+今の ewm-skk.el（main 0e32986 + 未コミットの修正）で分かっていること。
+
+| 問題 | 原因 | 見つけたところ |
+|------+------+----------------|
+| コマンドループを手で真似ている | =ewm-skk--execute= が =last-command= ・ =this-command= を組み立て、pre/post-command-hook を手で呼び、 =this-command-keys= を文字のときだけ入れる。キーの読み替え（ =ewm-skk--key-translations= ）とコマンドの差し替え（ =ewm-skk--command-remaps= ）を表で持つ | コードを読んで |
+| 直前・直後の文字を見る機能が動かない | 確定した文字は =ewm-skk--flush= がアプリに送ってからバッファから消すため、バッファにはいつも未確定しかない。 =ohsaka= →おおさか、 =skk-use-auto-kutouten= 、 =skk-auto-insert-paren= 、 =skk-undo-kakutei= 、再変換 | 設計の比較（bridge の ddskk-features.org） |
+| 変換を始めた直後の C-g・C-h がアプリに届く | 変換中は外すエミュレーション（ =C-g= → =<escape>= など）を、最初のキーを DDSKK が処理した後で外す。外す一覧を ewm-mode-map の全項目に =ewm-skk--needs-p= をかけて作るので、10〜56 ms かかる。その間のキーはコンポジタがエミュレーションとしてアプリへ送る | live 20261222-233040（brave fast の skk-cg-reading、gtk-wayland fast の skk-ch-reading）、20261223-014018 で時間を計測 |
+| XIM で辞書登録をやめると、変換が中止できなくなる | ミニバッファでフォーカスが移ると =ewm-skk--lent= を立て、 =ewm-im-stop= を握りつぶす。戻すのは =ewm--handle-text-input-activated= の advice だけで、XIM の入力欄では来ない | live 20261223-014018（gtk-x11 fast の skk-reg-abort から後） |
+| EWM の内部に advice している | =ewm--mode-map-entries= 、 =ewm-im-stop= 、 =ewm--handle-text-input-activated= | README |
+
+辞書登録でフォーカスが移る仕組み（2026-12-23、EWM text-input-seam f08d907 を読んで）:
+ミニバッファを開くとミニバッファのウィンドウが選ばれる。 =window-state-change-hook= から =ewm-layout--refresh= が走り、
+=ewm-layout--build-frame-plist= は選ばれたウィンドウがミニバッファなら =:selected-entry-id= を nil にして送る。
+コンポジタはキーボードのフォーカスを Emacs のフレームに置き、アプリの入力欄は text-input を無効にする（Wayland）か
+フォーカスを失う（X）。keyboard capture（ =minibuffer-setup-hook= の =ewm-input--keyboard-capture-on= ）は、
+合成中は =ewm-input--keyboard-capture-start-allowed-p= が止めるので、原因ではない。
+
+* 新しい作り
+** ファイル
+bridge の分け方（ddskk-engine-loop / -adapter / -document / ddskk-engine）に合わせる。上の 3 つは EWM の関数を呼ばない。
+
+| ファイル | すること | EWM に依存 | bridge で対応するもの |
+|----------+----------+------------+------------------------|
+| ewm-skk-loop.el | 本物のコマンドループを、外から 1 キーずつ与えて回す | しない | lisp/ddskk-engine-loop.el |
+| ewm-skk-adapter.el | DDSKK の状態（モード、▽▼、ローマ字の途中、ミニバッファ）の読み取り。DDSKK 本体の不具合への対処 | しない | lisp/ddskk-engine-adapter.el |
+| ewm-skk-document.el | 文書の写し。DDSKK が変えた差を「カーソルの前後を何文字消し、何を入れるか」にする | しない | lisp/ddskk-engine-document.el |
+| ewm-skk-keys.el | 状態ごとに、どのキーを DDSKK に渡すか。変換中の intercept の一覧 | 一覧を送るところだけ | lisp/ddskk-bridge-keys.el |
+| ewm-skk.el | EWM とのつなぎ: =input-method-function= 、 =ewm-im-commit= / =-preedit= / =-replace= 、フォーカス、XIM | する | lisp/ddskk-engine.el（の役） |
+
+** 本物のコマンドループ（ewm-skk-loop.el）
+*** 仕組み
+入口は今と同じ。EWM の =ewm-im--compose= （ =special-event-map= ）が =ewm-im--input= を呼び、それがサーフェスバッファの
+=input-method-function= （ =ewm-skk-input-method= ）を呼ぶ。そこから先を、手で真似るのをやめ、Emacs のコマンドループに任せる。
+
+最初のキーを Emacs のコマンドループに入れ、続きのキーは =post-command-hook= から入れる（bridge の =ddskk-engine--command-loop= と
+=ddskk-engine--next-key= ）。未確定がなくなり、ミニバッファも閉じたら、ループを抜けて =input-method-function= から戻る。
+これで =last-command= 、 =this-command-keys= 、 =local-function-key-map= による読み替え（backspace → DEL）、 =[remap]= 、
+複数キーのキー列、pre/post-command-hook、ミニバッファ、 =read-event= で待つ候補一覧が、どれも Emacs のものになる。
+=ewm-skk--execute= 、 =ewm-skk--key-translations= 、 =ewm-skk--command-remaps= 、 =ewm-skk-commands= はなくす。
+
+エラーと C-g は、Emacs ではそのコマンドだけを終わらせる。ループの中でも同じにする（bridge の =ddskk-engine--command-execute= と
+=command-error-function= ）。
+
+*** 2 つの案（スパイクで決める）
+| 案 | やり方 | よいところ | 心配なところ |
+|----+--------+------------+--------------|
+| A. キーボードマクロ | bridge と同じ。 =execute-kbd-macro= に最初のキーを渡し、 =post-command-hook= で次のキーを =unread-command-events= に入れる | bridge で実績がある。マクロが終われば自然に戻る | bridge は別スレッドで待つ。EWM では =post-command-hook= の中で本物のキーを待つ必要があるが、マクロの実行中の =read-event= はマクロから読もうとする（ =executing-kbd-macro= を一時的に nil にして待つことになる）。マクロの実行中は再表示されないので、ミニバッファや候補一覧が画面に出るか |
+| B. =recursive-edit= | 最初のキーを =unread-command-events= に入れて =recursive-edit= に入り、 =post-command-hook= で未確定がなくなったら =exit-recursive-edit= | 待つのも再表示も Emacs のふつうのコマンドループのまま。キーは EWM が今も =unread-command-events= に入れている（ =ewm--handle-key= ） | コマンドループは、選ばれたウィンドウのバッファでコマンドを動かす。サーフェスのウィンドウが選ばれていないとき（XIM の小さな窓など）にどうするか。モードラインの =[ ]= 。 =special-event-map= の中から入ってよいか |
+
+スパイクで確かめること: Brave と gtk-x11 で、辞書登録（ミニバッファ）、候補一覧（ =read-event= ）、C-g、エラーになるコマンドが、
+=ref= と同じ結果になるか。EWM の keyboard capture の advice（ =read-event= などへの =ewm-input--with-keyboard-capture= ）とぶつからないか。
+
+** 文書の写し（ewm-skk-document.el）
+*** 仕組み
+サーフェスバッファに、アプリの入力欄のカーソルの周りの写しを置く（bridge の shadow buffer、 =ddskk-engine--learn-document= ）。
+DDSKK はふつうのバッファとして、写しの上で動く。キーごとに、前の写しとの差を取り（ =ddskk-engine--edit= / =--take-edit= ）、
+「カーソルの前を何文字、後ろを何文字消し、何を入れるか」としてアプリに送る。未確定（▽ 以降とローマ字の途中）は preedit として送る。
+
+写しの元は Wayland text-input-v3 の surrounding text（ =ewm-im-surrounding= : SURFACE-ID TEXT CURSOR ANCHOR、
+バイト単位、最大 4000 バイトの窓）。正本はアプリの文書で、写しはいつ捨ててもよい。次のときは捨てて、次の合成の始めに取り直す。
+- キーがアプリに渡った（ewm-skk が hand back した、またはコンポジタがアプリに送った）とき
+- フォーカスが移ったとき
+- アプリが送ってきた surrounding text が写しと合わないとき（bridge の =ddskk-engine--same-document-p= ）
+
+*** アプリへの書き込み
+| 方法 | 状態 | 問題 |
+|------+------+------|
+| =ewm-im-replace= （今ある） | フィールド全体（surrounding text の窓）を置き換える。 =ewm-edit= のための口 | 毎回、窓全体を送り直す。カーソル位置と、置き換えの ack（ =TextInputReplaced= ）を待つ扱い |
+| 前後を消して入れる口（EWM にはない） | コンポジタの中には =replace_active_text_input(before, after, text)= がある（delete_surrounding_text と commit）。Lisp に出ていない | 本家への提案になる（ =ewm-im-replace-around= のような名前） |
+
+まずは commit と preedit だけで足りる場合（新しく打つ文字）を今と同じ経路で送り、「前を消す」必要があるとき
+（ =skk-undo-kakutei= 、再変換、 =skk-auto-insert-paren= の重ね）だけ、どちらかの口を使う。どちらを使うかはスパイクの後で決める。
+
+*** 写しがないとき
+XIM（surrounding text がない）と、surrounding text を送らない Wayland のアプリ。
+- 確定した文字を消すとき、最後の 1 文字だけを次のキーの前に戻す（bridge の「文書を知らないとき」）。続けて打つ限り、直前の文字を見る機能は動く。
+- 確定の取り消しと再変換はできない。▽ の外へ出る移動は、Emacs のバッファと同じにはできない（ここの決め方は「決めること」）。
+
+** 受け取るキー（ewm-skk-keys.el）
+*** 判定
+状態ごとに、DDSKK のキーマップから決める（bridge の =ddskk-engine--wants-key-p= ）。
+- 未確定がないとき: 印字可能文字だけ（今の EWM の規則のまま。EWM は文字のキーで合成を始める）。
+- 変換中: Emacs のバッファと同じく、すべてのキーをコマンドループに入れる。グローバルなキーは、写しがあれば写しの上で動かし、
+  なければ何もしない（「決めること・決めたこと」）。どちらでもアプリには返さない。
+
+*** 変換中の intercept の一覧を先に作る
+サーフェスごとに、変換中に使う intercept の一覧（そのサーフェスのエミュレーションのうち DDSKK が使うキーを外したもの）を、
+エミュレーションか ewm-mode-map が変わったときに作っておく（bridge の =ddskk-bridge-keys-finish= ）。変換が始まったら、
+作ってある一覧を送るだけにする（1 ms ほどの見込み）。最初のキーの後の数 ms に押されたキーは、これでもアプリへ行きうる。
+
+それもなくすには、判定をコンポジタに置く必要がある。案: 「入力欄に preedit がある間は、そのサーフェスのエミュレーションを使わない」。
+Wayland ではコンポジタが preedit を知っている（ =ewm-im-preedit-module= 。今回の trace では、エミュレーションを外すより 40 ms 早く届いていた）。
+X では ewm-xim から知らせる口が要る。本家への提案になるので、一覧を先に作る対策の効果を測ってから決める。
+
+** 辞書登録（ミニバッファ）でフォーカスを移さない
+Emacs のバッファでは、辞書登録の間もバッファは ▼ を出したまま、ミニバッファで尋ねる。サーフェスでも同じにする:
+入力欄はフォーカスと preedit（▼ホゲ）を持ったまま、ミニバッファは Emacs のフレームのエコーエリアに出て、キーは入力欄から届き続ける。
+
+- =ewm-layout--build-frame-plist= が、ewm-skk の合成の中で開いたミニバッファの間は、サーフェスのウィンドウを選ばれたエントリとして送るようにする。
+  EWM の口がないので、最初は advice、後で本家にフック（たとえば「選ばれたエントリを決める関数」）を提案する。
+- キーは今も EWM が合成中は =unread-command-events= に入れているので、ミニバッファのコマンドループが読む。
+- これで =ewm-skk--lent= 、 =ewm-skk--hold-stop= （ =ewm-im-stop= への advice）、 =ewm-skk--field-back= 、
+  =ewm-skk--minibuffer-setup= の preedit 消しが要らなくなる。Wayland と XIM の違いもなくなる。
+- 届かないキー: コンポジタは Alt・Hyper の付いたキーを入力メソッドに渡さない（ =classify_key= ）。M-… をミニバッファで使えない。
+
+** DDSKK 本体の不具合への対処（ewm-skk-adapter.el）
+bridge の ddskk-upstream-bugs.org と ddskk-engine-adapter.el から、IME の都合でなく DDSKK の不具合への対処であるものを、
+1 つずつテストを付けて持ってくる。候補（bridge 400c767）:
+- =ddskk-engine--drop-empty-candidates= : 数値変換で空の候補があると、後ろの候補が使えない
+- =ddskk-engine--register-after-candidates= （中身を確かめてから判断する）
+- skk-study で、変換する前の確定の取り消しがエラーになる件
+画面がないための差し替え（候補一覧を IME の窓に出す、メッセージを拾う、注釈）は持ってこない。EWM では Emacs の画面に出る。
+
+* 後の統合への備え
+- 上の 3 つのファイル（loop・adapter・document）は EWM の関数を呼ばない。テストは =emacs --batch= と DDSKK だけで動かす。
+- テストケースは bridge の =tests/fixtures/*-cases.txt= と同じ形（ =KEYS<TAB>EXPECTED= ）で書き、同じファイルを両方で流せるようにする。
+  ただし期待値は Emacs のバッファの動きで、bridge の Windows の作り込み（ESC は C-g、▽ の外へ出ない移動）とは違う行がある。違いは別のファイルに分ける。
+- bridge から持ってきたコードには、出所（bridge のコミットと関数名）をコメントで残す。
+- 統合するかどうかは、ewm-skk の loop・adapter・document が live テストを通り、普段使いできてから、2 つを比べて決める（2026-12-23 の判断）。
+  ライセンスはどちらも GPL-3.0-or-later、作者も同じ。
+
+* 進め方
+1. SPIKE コマンドループの 2 案（A キーボードマクロ、B =recursive-edit= ）を、EWM の中で小さく試して決める。
+2. TODO ewm-skk-loop.el と ewm-skk-adapter.el。今の機能（かな、変換、送り、候補一覧、辞書登録、削除）が、写しなしで今と同じに動く。live の全シナリオで回帰がない。
+3. TODO 辞書登録でフォーカスを移さない。B のバグ（XIM で中止できない）が直る。
+4. TODO 変換中の intercept の一覧を先に作る。C の取りこぼしを測り直す。
+5. SPIKE 文書の写しの書き込み口。本家には提案しないので、 =ewm-im-replace= （フィールド全体）で足りるかを確かめる。足りなければ advice などで済ませる方法を探す。
+6. TODO ewm-skk-document.el。写しありで =ohsaka= 、 =skk-undo-kakutei= 、 =skk-auto-insert-paren= 、▽ の中の移動が =ref= と同じになる。写しなしは最後の 1 文字を残す。
+7. TODO DDSKK 本体の不具合への対処。
+8. TODO live テストに、写しのあるアプリ（Brave・GTK）と、ないアプリ（xterm・gtk-x11）の両方で、新しい機能のシナリオを足す。
+
+各段階で、live テスト（ =tests/live/run-live.sh= ）の結果を前の段階と比べる。
+
+* 決めること・決めたこと
+** 変換中のグローバルなキー（決定 2026-12-23）
+ここでのグローバルなキーとは、DDSKK のキーマップになく、グローバル keymap にだけコマンドがあるキー（C-n、C-k、C-/、C-x h など）。
+
+Emacs のバッファでの動き（2026-12-23、DDSKK を =emacs -Q --batch= の実バッファで、 =execute-kbd-macro= で確かめた）:
+変換は中断されない。コマンドはふつうに動き、▽ / ▼ はバッファに残る。
+| 状態とキー | 結果（ =|= はカーソル） |
+|------------+------------------------|
+| ▽ C-b / <left> | =abc▽かん|じ= 、▽ のまま |
+| ▽ C-a | =|abc▽かんじ= 、▽ のまま（▽ の外へ出る） |
+| ▽ C-n / M-f | 次の行へ移る。▽ のまま |
+| ▽ C-/ | =abc▽かん|= （直前の挿入を取り消す） |
+| ▽ C-t | =abc▽かじん|= |
+| ▼ C-b / <left> / M-b / C-a | ▼ のまま、カーソルだけ動く |
+| ▼ C-k / C-d / C-t | ▼ のまま、編集される |
+| ▼ C-n | 確定して次の行へ（DDSKK のコマンド） |
+| ▼ C-p / C-/ | ▽ に戻る（DDSKK のコマンド） |
+| ▽ / ▼ C-o | 確定する |
+
+今の ewm-skk: グローバルなキーは、確定してからアプリに返す（ =ewm-skk-input-method= の「Leaving the conversion for another key」）。
+ただし、そのキーがサーフェスのエミュレーションに入っていて DDSKK のキーでないとき（C-n → <down> など）は、
+コンポジタがエミュレーションのキーを直接アプリに送る。そのときどうなるかはアプリ次第。
+bridge: 何もしない（「変換中に DDSKK の使わないキー（↑↓、Ctrl+Z など）は何もしない」）。
+
+決定:
+- 写しがあるとき: Emacs のバッファと同じく、写しの上でそのコマンドを動かし、差をアプリに送る（目的どおり）。
+- 写しがないとき: 何もしない（bridge と同じ）。今の「確定してアプリへ」はやめる。
+  変換中は、そのサーフェスのエミュレーションもすべて外す（DDSKK のキーだけでなく）。外さないと、エミュレーションのキーがアプリに届いてしまう。
+
+** 写しがないときに ▽ の外へ出る移動（決定 2026-12-23）
+変換を破棄する。Emacs のバッファでは ▽ が残るが（上の ▽ C-a）、写しがないとアプリの文字の上を動けないため。
+
+** 本家 EWM への提案（決定 2026-12-23: 実績を積むまで出さない）
+下の「本家に提案したいこと」に残す。それまでは ewm-skk の中の advice と、今ある口で済ませる。
+
+* EWM への依存
+今の版で使う公開の口: =ewm-im-functions= 、 =ewm-im-commit= 、 =ewm-im-preedit= 、 =ewm-im-forward= 、 =ewm-im-stop= 、
+=ewm-im-surrounding= 、 =ewm-im-replace= 、 =ewm-im--composing= （変数）、 =ewm-im--raw= （変数）。
+新しく触る内部: =ewm-layout--build-frame-plist= （辞書登録のフォーカス）、 =ewm--send-intercept-keys= と =ewm--emulation-tables= （一覧を先に作る）。
+なくす advice: =ewm-im-stop= 、 =ewm--handle-text-input-activated= 。 =ewm--mode-map-entries= は一覧を先に作る形で残るかもしれない。
+
+* 本家に提案したいこと（実績を積んでから）
+出すのは、ewm-skk で使い続けて問題がないと分かってから。それまでは ewm-skk の中で advice する。
+- コンポジタでの判定: 入力欄に preedit がある間は、そのサーフェスのエミュレーションを使わない。変換を始めた直後のキーの取りこぼしがなくなる。
+  X のクライアントのために、Lisp から「合成中」を知らせる口も要る。
+- 前後を消して入れる口（ =ewm-im-replace-around= のような名前）: コンポジタの =replace_active_text_input(before, after, text)= を Lisp に出す。
+  =ewm-im-replace= （フィールド全体）より小さく、確定の取り消しや再変換に使える。
+- 選ばれたエントリを決めるフック: ミニバッファの間も、入力メソッドが読んでいるサーフェスにフォーカスを置いたままにできるように（ =ewm-layout--build-frame-plist= ）。
+- ewm-skk が今 advice している内部の公開名: =ewm--mode-map-entries= など（#269 への返信で一度出した話）。
+
+* 参照
+- ddskk-bridge（~/projects/rust/ddskk-bridge、main 400c767）: README.org、ddskk-bridge-engine-refactoring-plan.org、
+  ddskk-features.org、ddskk-upstream-bugs.org、lisp/ddskk-engine*.el、lisp/ddskk-bridge-keys.el、crates/routing
+- EWM text-input-seam f08d907: lisp/ewm-im.el、lisp/ewm-input.el（keyboard capture、intercept）、lisp/ewm-layout.el、
+  compositor/src/input/mod.rs（ =classify_key= ）、compositor/src/im/mod.rs（ =replace_active_text_input= ）
+- live テスト: ~/ewm-live-test/20261222-233040、20261223-014018
