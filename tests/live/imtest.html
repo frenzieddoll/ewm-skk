@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- A text field for live-runner.py in a Wayland browser.  The window
+     title carries the field's text and the composition as JSON, which the
+     runner reads from the EWM surface title.  F9 empties the field. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>imtest-brave {}</title>
+<style>
+  body { margin: 0; }
+  textarea { width: 98vw; height: 95vh; font-size: 28px; }
+</style>
+</head>
+<body>
+<textarea id="t" autofocus></textarea>
+<script>
+  const t = document.getElementById("t");
+  let composing = null;
+  function update() {
+    document.title = "imtest-brave " + JSON.stringify({ v: t.value, c: composing });
+  }
+  t.addEventListener("input", update);
+  t.addEventListener("compositionstart", () => { composing = ""; update(); });
+  t.addEventListener("compositionupdate", (e) => { composing = e.data; update(); });
+  t.addEventListener("compositionend", () => { composing = null; update(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "F9") { e.preventDefault(); t.value = ""; composing = null; update(); }
+  });
+  window.addEventListener("focus", () => t.focus());
+  t.focus();
+  update();
+</script>
+</body>
+</html>
