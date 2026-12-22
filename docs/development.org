@@ -51,6 +51,9 @@
 - ERT がすべて通る:
   =EWM_DIR=<EWM の木> emacs -Q -batch -L . -l tests/ewm-skk-tests.el -f ert-run-tests-batch-and-exit </dev/null=
   （XIM のテストは ewm-xim のテストの後に読み込む。README の Tests）
+  DDSKK と ccc の場所は =EWM_TEST_LOAD_PATH= で渡す。渡さないとテストは =package-activate-all= を呼び、
+  インストール済みの ewm-skk（~/.emacs.d/elpa/ewm-skk）が作業中のものより先に読まれる。
+  例: =EWM_TEST_LOAD_PATH=$(ls -d ~/.emacs.d/elpa/{ddskk,ccc}-* | tr '\n' :)=
 - バイトコンパイルで警告が出ない（package-vc はインストールのときにコンパイルする）。
 - 動きを変えたときは、関係する live のシナリオ（ =tests/live/run-live.sh= に =LIVE_ONLY= など）を通す。
 
