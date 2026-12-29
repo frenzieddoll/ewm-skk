@@ -80,7 +80,7 @@ status=0
 "$EMACS_BIN" -Q --fg-daemon="$SERVER" \
     --eval '(setq load-prefer-newer t)' \
     --eval '(package-activate-all)' \
-    -L "$XIM_DIR" -L "$SKK_DIR" \
+    -L "$EWM_SOURCE/lisp" -L "$XIM_DIR" -L "$SKK_DIR" \
     -l ewm \
     -l "$XIM_DIR/ewm-xim.el" \
     -l "$SKK_DIR/ewm-skk.el" \
