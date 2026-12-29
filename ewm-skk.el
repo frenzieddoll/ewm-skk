@@ -277,6 +277,10 @@ What DDSKK confirms is committed as it goes, so the value is nil."
     (unwind-protect
         (if (not (or (ewm-skk--text-p key) (ewm-skk--open-p)))
             (push (cons 'no-record key) ewm-skk--hand-back)
+          ;; Before the first key runs, not after: the compositor takes
+          ;; the new list a moment later, and keys typed fast behind
+          ;; this one would still be intercepted, overtaking the rest.
+          (ewm-skk--lift-emulations)
           (setq rest (ewm-skk-loop-run buffer key
                                        :filter #'ewm-skk--filter
                                        :after #'ewm-skk--after-command
@@ -292,8 +296,45 @@ What DDSKK confirms is committed as it goes, so the value is nil."
             (ewm-skk--abandon ewm-skk--surface-id))))
       (ewm-skk--restore-emulations)
       (setq unread-command-events
-            (append (reverse ewm-skk--hand-back) rest unread-command-events)))
+            (append (reverse ewm-skk--hand-back) (ewm-skk--as-commands rest)
+                    unread-command-events)))
     nil))
+
+(defun ewm-skk--mode-map-key-p (key)
+  "Non-nil when KEY is an `ewm-mode-map' key the compositor intercepts.
+Such a key reaches the input method only while ewm-skk lifts it, or just
+after, before the compositor has the list back."
+  (and (boundp 'ewm-mode-map) (ewm--event-entry key) t))
+
+(defun ewm-skk--as-commands (events)
+  "EVENTS, with the `ewm-mode-map' keys left over from a session as commands.
+A key the session lifted but did not take, typed as the conversion
+ended, does what it does when intercepted, not what the client makes of
+it.  The commands go last, after the keys the client gets."
+  (let (keys commands)
+    (dolist (event events)
+      (if (and (eq (car-safe event) 'no-record)
+               (ewm-skk--mode-map-key-p (cdr event)))
+          (push (cons t (cdr event)) commands)
+        (push event keys)))
+    (nconc (nreverse keys) (nreverse commands))))
+
+(defun ewm-skk--idle-command (orig event)
+  "Call ORIG with compositor key EVENT, unless it is a lifted command key.
+Around `ewm--handle-key'.  An `ewm-mode-map' key that comes from a field
+ewm-skk serves, with nothing composing, was lifted for a conversion that
+has ended; it runs as the command it is when intercepted."
+  (let* ((key (ewm-im--event event))
+         (buf (ewm--surface-buffer (alist-get 'surface_id event))))
+    (if (and key (not ewm-im--composing) (not (ewm-im--pending-p))
+             (not (ewm-im--text-p key))
+             (buffer-live-p buf)
+             (eq (buffer-local-value 'input-method-function buf)
+                 #'ewm-skk-input-method)
+             (ewm-skk--mode-map-key-p key))
+        (setq unread-command-events
+              (nconc unread-command-events (list (cons t key))))
+      (funcall orig event))))
 
 (defun ewm-skk--minibuffer-setup ()
   "Clear the field's preedit before DDSKK's minibuffer takes the keyboard.
@@ -384,12 +425,14 @@ as preedit in the client's field."
         (advice-add 'ewm--mode-map-entries :filter-return
                     #'ewm-skk--mode-map-entries)
         (advice-add 'ewm-im-stop :before-until #'ewm-skk--hold-stop)
+        (advice-add 'ewm--handle-key :around #'ewm-skk--idle-command)
         (advice-add 'ewm--handle-text-input-activated :after
                     #'ewm-skk--field-back)
         (add-hook 'minibuffer-setup-hook #'ewm-skk--minibuffer-setup))
     (advice-remove 'skk-mode #'ewm-skk--sync-input-method)
     (advice-remove 'ewm--mode-map-entries #'ewm-skk--mode-map-entries)
     (advice-remove 'ewm-im-stop #'ewm-skk--hold-stop)
+    (advice-remove 'ewm--handle-key #'ewm-skk--idle-command)
     (advice-remove 'ewm--handle-text-input-activated #'ewm-skk--field-back)
     (remove-hook 'minibuffer-setup-hook #'ewm-skk--minibuffer-setup))
   (dolist (buf (buffer-list))

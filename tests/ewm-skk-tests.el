@@ -517,6 +517,52 @@ a conversion is open."
         (should (member "C-h" restored))
         (should (member "C-j" restored))))))
 
+(ert-deftest ewm-skk-tests/keys-are-lifted-before-the-first-key-runs ()
+  "The lift goes to the compositor before the first key's command runs, so
+keys typed fast behind it come lifted too."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (let ((at-first-preedit nil))
+        (cl-letf* ((preedit (symbol-function 'ewm-im-preedit-module))
+                   ((symbol-function 'ewm-im-preedit-module)
+                    (lambda (text surface-id)
+                      (unless at-first-preedit
+                        (setq at-first-preedit (length ewm-skk-tests--intercepts)))
+                      (funcall preedit text surface-id))))
+          (ewm-skk-tests--type "N" ?\C-j))
+        (should (eql at-first-preedit 1))
+        (should-not (member "C-j" (cadr ewm-skk-tests--intercepts)))))))
+
+(ert-deftest ewm-skk-tests/a-lifted-key-left-over-runs-as-its-command ()
+  "An `ewm-mode-map' key typed as the conversion ends runs as the command
+it is, not into the client: C-j confirms in an Emacs buffer too."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (ewm-skk-tests--type "ka" ?\C-j "su")
+      (should (equal (ewm-skk-tests--of 'commit) '("か" "す")))
+      (should-not (ewm-skk-tests--of 'key))
+      ;; After the keys the client gets, as the compositor would queue it.
+      (should (equal unread-command-events '((t . ?\C-j))))
+      (setq unread-command-events nil)
+      (should (ewm-skk-tests--clean surface)))))
+
+(ert-deftest ewm-skk-tests/a-lifted-key-after-the-session-runs-as-its-command ()
+  "An `ewm-mode-map' key that comes from the field after the session,
+before the compositor intercepts it again, runs as that command."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (ewm-skk-tests--type ?\C-j ?\C-c)
+      ;; C-c is no `ewm-mode-map' key: the client gets it.
+      (should (equal (ewm-skk-tests--of 'key) '(99)))
+      (should (equal unread-command-events '((t . ?\C-j))))
+      (setq unread-command-events nil)
+      (ewm-skk-mode -1)
+      (ewm-skk-tests--type ?\C-j)
+      (should (equal (ewm-skk-tests--of 'key) '(99 99))))))
+
 (ert-deftest ewm-skk-tests/minibuffer-holds-the-composition ()
   "DDSKK's minibuffer clears the preedit, keeps the composition, and the
 reading shows again once the field is back."
