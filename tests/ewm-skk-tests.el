@@ -747,8 +747,14 @@ puts back, does not make the wait spin: it waits for process output."
       (with-current-buffer surface
         (should (assoc "C-h" ewm-surface-emulate-keys)))
       (should-not ewm-skk--lifted)
-      (should (equal unread-command-events '((no-record . ewm-im--abort))))
+      (should (equal (mapcar #'car unread-command-events) '(no-record)))
+      (should (memq (cdar unread-command-events) ewm-skk--abort))
       (setq unread-command-events nil))))
+
+(ert-deftest ewm-skk-tests/filter-takes-either-abort ()
+  "The abort event ends the session under either name EWM gives it."
+  (dolist (name '(ewm-im-abort ewm-im--abort))
+    (should (eq (ewm-skk--filter (cons 'no-record name)) 'abort))))
 
 (provide 'ewm-skk-tests)
 ;;; ewm-skk-tests.el ends here

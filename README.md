@@ -41,8 +41,8 @@ conversion ever get stuck, `M-x ewm-skk-reset` puts everything back.
 
 ## Requirements
 
-- EWM with the `ewm-im` relay (EWM PR #269, branch `text-input-seam`, until
-  it is merged).
+- EWM with the `ewm-im` relay: its master since PR #269 (or that PR's branch,
+  `text-input-seam`).
 - [DDSKK](https://github.com/skk-dev/ddskk).
 
 Neither is in `Package-Requires`: EWM is in no package archive, and both are
@@ -77,7 +77,7 @@ internals:
   while a conversion was open, and that arrives just after it closed, runs
   its command instead of reaching the app.
 - It also drops `ewm-im--preedit-sync` while it shows its own preedit, and
-  knows the abort event `ewm-im--abort`.
+  knows the abort event (`ewm-im-abort`, `ewm-im--abort` on `text-input-seam`).
 
 An EWM update can rename these.  Public hooks for them have been proposed
 upstream.
