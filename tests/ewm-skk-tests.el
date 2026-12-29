@@ -648,6 +648,22 @@ which would end it at once with nothing typed."
     (should (ewm-skk-tests--loop-gone-p))
     (should (ewm-skk-tests--clean surface))))
 
+(ert-deftest ewm-skk-tests/the-wait-outlasts-input-it-cannot-read ()
+  "Pending input that `read-event' does not give, as a frame switch it
+puts back, does not make the wait spin: it waits for process output."
+  (let ((reads 0)
+        (unread-command-events nil)
+        (timer (run-at-time 0.3 nil (lambda () (push ?a unread-command-events)))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t))
+                  ((symbol-function 'read-event)
+                   (lambda (&rest _) (cl-incf reads) nil)))
+          (with-timeout (5 (error "The wait never ended"))
+            (ewm-skk-loop--wait)))
+      (cancel-timer timer))
+    (should (equal unread-command-events '(?a)))
+    (should (< reads 5))))
+
 (ert-deftest ewm-skk-tests/other-events-wait-for-the-session ()
   "An event of Emacs's own that is not a key waits until the session ends."
   (ewm-skk-tests--with-surface

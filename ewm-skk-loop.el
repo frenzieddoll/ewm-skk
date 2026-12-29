@@ -50,14 +50,17 @@ It may return without one, which ends the session.")
   "Let processes run until an event is queued.
 Keys meant for the session come from process output (EWM's events).  An
 event of Emacs's own (a key on a frame, a focus change) is read, as
-`kbd-macro-query' reads one mid-macro, and queued for the filter to judge."
+`kbd-macro-query' reads one mid-macro, and queued for the filter to judge.
+Input that `read-event' does not give, a frame switch it puts back for
+later, leaves it pending: then the wait goes on as when none is."
   (while (null unread-command-events)
-    (if (input-pending-p)
-        (when-let* ((event (let (executing-kbd-macro defining-kbd-macro)
-                             (read-event nil nil 0))))
-          (push event unread-command-events))
-      (redisplay)
-      (accept-process-output nil 0.5))))
+    (let ((event (and (input-pending-p)
+                      (let (executing-kbd-macro defining-kbd-macro)
+                        (read-event nil nil 0)))))
+      (if event
+          (push event unread-command-events)
+        (redisplay)
+        (accept-process-output nil 0.5)))))
 
 (defun ewm-skk-loop--in-macro-p (session)
   "Non-nil when the command loop runs SESSION's macro, after its first key."
