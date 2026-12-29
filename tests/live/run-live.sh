@@ -16,6 +16,7 @@
 #   LIVE_SPEEDS    comma list: normal,fast
 #   LIVE_REPEAT    times to run the whole matrix (1)
 #   LIVE_KEEP      set: leave the session running at the end
+#   LIVE_STRACE    set: run the X11 GTK app under strace (imtest-x11.strace)
 # To stop early: touch STOP in the run directory, or switch VT and kill emacs.
 
 set -euo pipefail
