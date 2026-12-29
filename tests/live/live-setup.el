@@ -58,8 +58,12 @@
 
 (defun live--reset-skk-jisyo ()
   "Start over with an empty private dictionary."
+  ;; DDSKK keeps the dictionary in " *FILE*" (`skk-get-jisyo-buffer'), and
+  ;; learns into it: killed, it reads the file again.
   (dolist (buf (buffer-list))
-    (when (string-match-p "\\` \\*skk-jisyo" (buffer-name buf))
+    (when (member (buffer-name buf)
+                  (list (concat " *" (file-name-nondirectory live--skk-jisyo) "*")
+                        " *skk-jisyo*"))
       (with-current-buffer buf (set-buffer-modified-p nil))
       (let ((kill-buffer-query-functions nil)
             (kill-buffer-hook nil))
