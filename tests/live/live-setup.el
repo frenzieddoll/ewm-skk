@@ -420,6 +420,12 @@ key among them, and every run after it would fail too."
                                   (string-trim event) live-run-dir)
                          (run-at-time 5 nil #'kill-emacs 1)))))))
 
+;; Which EWM Lisp the session runs, next to the module's checkout.
+(with-temp-buffer
+  (insert (format "ewm lisp: %s\n" (locate-library "ewm-im")))
+  (append-to-file (point-min) (point-max)
+                  (expand-file-name "versions.txt" live-run-dir)))
+
 (live--isolate)
 (live--reset-kkc)
 (live--trace-on)
