@@ -218,9 +218,14 @@ class Gtk(App):
         env.pop("GTK_IM_MODULE", None)
         if self.backend == "x11":
             env["GTK_IM_MODULE"] = "xim"
-        self.proc = subprocess.Popen(
-            [sys.executable, str(HERE / "imtest.py"), "--id", self.name,
-             "--log", str(self.log)], env=env,
+        cmd = [sys.executable, str(HERE / "imtest.py"), "--id", self.name,
+               "--log", str(self.log)]
+        if os.environ.get("LIVE_STRACE") and self.backend == "x11":
+            # What the app reads and writes on its X connection, timed.
+            cmd = ["strace", "-f", "-tt", "-xx", "-s", "65536",
+                   "-e", "trace=recvmsg,recvfrom,read,readv,sendmsg,writev,write,poll,ppoll",
+                   "-o", str(RUN / f"{self.name}.strace")] + cmd
+        self.proc = subprocess.Popen(cmd, env=env,
             stdout=open(RUN / f"{self.name}.out", "w"), stderr=subprocess.STDOUT)
 
     def entries(self):
@@ -237,7 +242,12 @@ class Gtk(App):
         return out
 
     def reset(self):
-        self.proc.send_signal(signal.SIGUSR1)
+        # The app itself, not strace around it.
+        ready = [e for e in self.entries() if e.get("kind") == "ready"]
+        if ready:
+            os.kill(ready[-1]["pid"], signal.SIGUSR1)
+        else:
+            self.proc.send_signal(signal.SIGUSR1)
         wait_for(lambda: self.read()[0] == "", 5, "the field to empty")
 
     def read(self):
@@ -578,6 +588,14 @@ def main():
         write_summary(results, targets, speeds, scenarios)
         for app in apps.values():
             if app.proc and app.proc.poll() is None:
+                if isinstance(app, Gtk) and os.environ.get("LIVE_STRACE"):
+                    # strace would only let go of the app.
+                    for e in app.entries():
+                        if e.get("kind") == "ready":
+                            try:
+                                os.kill(e["pid"], signal.SIGTERM)
+                            except ProcessLookupError:
+                                pass
                 app.proc.terminate()
         rpc_safe("finish")
 

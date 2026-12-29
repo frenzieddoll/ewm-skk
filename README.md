@@ -24,8 +24,10 @@ A key does what it does in an Emacs buffer, as far as the app can show it:
   run as usual.
 - A move out of the conversion (C-a, Home, ...) drops the conversion: the
   app's cursor cannot follow point.
-- A move inside it (Left, C-b, ...) does nothing for now: the field cannot
-  show a cursor inside its preedit.
+- A move inside it (Left, C-b, ...) moves point where the field shows a
+  cursor inside its preedit: X apps drawing their own preedit, with ewm-xim.
+  Elsewhere it does nothing for now: EWM keeps a Wayland field's preedit
+  cursor at the end.
 - `ewm-mode-map` commands run, and the conversion stays open.
 - Any other key does nothing.
 

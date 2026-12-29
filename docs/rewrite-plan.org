@@ -160,7 +160,10 @@ docs/rewrite-review.org の「実装計画への反映案」に合わせた（20
 2. TODO（ERT 済み、実機待ち。feature/command-loop） ewm-skk-loop.el と ewm-skk-adapter.el。セッションの後始末と緊急用のコマンドを含める。今の機能が写しなしで動く。live の全シナリオで、決めた動きの変化のほかに回帰がない。
 3. TODO 辞書登録でフォーカスを移さない。保つのをやめる条件（登録の終わり、C-g、ウィンドウの切り替え、サーフェスの消失、エラー）を含める。
 4. TODO 変換中の intercept の一覧を先に作る。切り替えの時間の分布（最大、p95）と取りこぼしの数を、前と比べる。
-5. TODO プリエディットのカーソル（ewm-skk と ewm-xim）。XIM で ▽ の中の移動が表示と一致する。
+5. TODO（ERT 済み、実機待ち。両方の feature/preedit-cursor） プリエディットのカーソル（ewm-skk と ewm-xim）。XIM で ▽ の中の移動が表示と一致する。
+   ewm-skk はプリエディットの文字列の先頭の文字に =ewm-xim-cursor= （文字数での位置）を付け、ewm-xim はそれを =xim:preedit-draw= の =:caret= にする。
+   入力欄がカーソルを表示できるかは、 =ewm-im-functions= に =ewm-xim-preedit-cursor= を問い合わせる（on-the-spot の XIM の欄だけが t）。
+   既知の違い: ▽ の途中にカーソルを置いて Return を押すと、Emacs と同じくそこで確定して改行する。改行は Return のキーではなく、確定した文字の中の改行としてアプリに届く。
 6. SPIKE =ewm-im-replace= の能力（窓の扱い、カーソル、プリエディットがあるとき、ack、Brave と GTK の違い、窓の外が変わらないこと）と、同期の決まり（docs/rewrite-review.org の P0）。
 7. TODO ewm-skk-document.el。表現できる編集から段階的に。
 8. TODO DDSKK 本体の不具合への対処。
