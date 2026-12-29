@@ -234,6 +234,12 @@ Clear SURFACE-ID's preedit too."
   (with-current-buffer ewm-skk--reading
     (let ((surface-id ewm-skk--surface-id)
           (before (prog1 ewm-skk--motion (setq ewm-skk--motion nil))))
+      (when (ewm-skk--open-p)
+        ;; First, before the client is shown anything (slow over XIM):
+        ;; the compositor takes the list a moment later, and keys typed
+        ;; fast behind this one would still be intercepted, overtaking
+        ;; the rest.
+        (ewm-skk--lift-emulations))
       (when (and before (ewm-skk--open-p))
         (cond ((not (ewm-skk--inside-p))
                ;; The app's cursor cannot leave the preedit with point.
@@ -248,9 +254,7 @@ Clear SURFACE-ID's preedit too."
       (when (ewm-skk--flush surface-id)
         (let ((fed (ewm-skk-loop-fed)))
           (when (eq (car-safe fed) 'no-record)
-            (push fed ewm-skk--hand-back))))
-      (when (ewm-skk--open-p)
-        (ewm-skk--lift-emulations)))))
+            (push fed ewm-skk--hand-back)))))))
 
 (defun ewm-skk--continue-p ()
   "Non-nil while the session goes on: a conversion is open."
@@ -292,8 +296,54 @@ What DDSKK confirms is committed as it goes, so the value is nil."
             (ewm-skk--abandon ewm-skk--surface-id))))
       (ewm-skk--restore-emulations)
       (setq unread-command-events
-            (append (reverse ewm-skk--hand-back) rest unread-command-events)))
+            (append (reverse ewm-skk--hand-back)
+                    (ewm-skk--as-commands rest ewm-skk--surface-id)
+                    unread-command-events)))
     nil))
+
+(defun ewm-skk--mode-map-key-p (key)
+  "Non-nil when KEY is an `ewm-mode-map' key the compositor intercepts.
+Such a key reaches the input method only while ewm-skk lifts it, or just
+after, before the compositor has the list back."
+  (and (boundp 'ewm-mode-map) (ewm--event-entry key) t))
+
+(defun ewm-skk--as-commands (events surface-id)
+  "EVENTS, with the `ewm-mode-map' keys left over from a session as commands.
+A key the session lifted but did not take, typed as the conversion
+ended, does what it does when intercepted, not what the client makes of
+it.  Order is kept: EWM types back only the keys before the command, so
+the first text key behind it starts a composition on SURFACE-ID's field,
+with the keys after that queued for it, as EWM queues keys that come
+while one waits to start."
+  (let ((command nil))
+    (mapcar (lambda (event)
+              (let ((key (and (eq (car-safe event) 'no-record) (cdr event))))
+                (cond ((not key) event)
+                      ((ewm-skk--mode-map-key-p key)
+                       (setq command 'after)
+                       (cons t key))
+                      ((and (eq command 'after) (ewm-im--text-p key))
+                       (setq command 'composing)
+                       (list 'ewm-im--key surface-id key))
+                      (t event))))
+            events)))
+
+(defun ewm-skk--idle-command (orig event)
+  "Call ORIG with compositor key EVENT, unless it is a lifted command key.
+Around `ewm--handle-key'.  An `ewm-mode-map' key that comes from a field
+ewm-skk serves, with nothing composing, was lifted for a conversion that
+has ended; it runs as the command it is when intercepted."
+  (let* ((key (ewm-im--event event))
+         (buf (ewm--surface-buffer (alist-get 'surface_id event))))
+    (if (and key (not ewm-im--composing) (not (ewm-im--pending-p))
+             (not (ewm-im--text-p key))
+             (buffer-live-p buf)
+             (eq (buffer-local-value 'input-method-function buf)
+                 #'ewm-skk-input-method)
+             (ewm-skk--mode-map-key-p key))
+        (setq unread-command-events
+              (nconc unread-command-events (list (cons t key))))
+      (funcall orig event))))
 
 (defun ewm-skk--minibuffer-setup ()
   "Clear the field's preedit before DDSKK's minibuffer takes the keyboard.
@@ -384,12 +434,14 @@ as preedit in the client's field."
         (advice-add 'ewm--mode-map-entries :filter-return
                     #'ewm-skk--mode-map-entries)
         (advice-add 'ewm-im-stop :before-until #'ewm-skk--hold-stop)
+        (advice-add 'ewm--handle-key :around #'ewm-skk--idle-command)
         (advice-add 'ewm--handle-text-input-activated :after
                     #'ewm-skk--field-back)
         (add-hook 'minibuffer-setup-hook #'ewm-skk--minibuffer-setup))
     (advice-remove 'skk-mode #'ewm-skk--sync-input-method)
     (advice-remove 'ewm--mode-map-entries #'ewm-skk--mode-map-entries)
     (advice-remove 'ewm-im-stop #'ewm-skk--hold-stop)
+    (advice-remove 'ewm--handle-key #'ewm-skk--idle-command)
     (advice-remove 'ewm--handle-text-input-activated #'ewm-skk--field-back)
     (remove-hook 'minibuffer-setup-hook #'ewm-skk--minibuffer-setup))
   (dolist (buf (buffer-list))

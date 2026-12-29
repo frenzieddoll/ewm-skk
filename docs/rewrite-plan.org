@@ -282,6 +282,9 @@ EWM のキーはパイプのプロセスフィルタ（ =ewm--event-filter= ）�
 - ewm-skk が今 advice している内部の公開名: =ewm--mode-map-entries= など（#269 への返信で一度出した話）。
 - プリエディットのカーソル位置を Lisp から渡す口（ =ewm-im-preedit-module= に cursor を足す。今はコンポジタが常に末尾にする）。Wayland の入力欄で ▽ の中の移動を表示できるようになる。
 - 入力欄の種類（text-input-v3 の content_type: パスワード欄など）を Lisp に渡す口。
+- エミュレーションのキーを、Emacs がまだ処理し終えていないキーの後ろに並べる。今はコンポジタがその場で置き換えて送るので、
+  Emacs の処理が一度遅れると追い越す（2026-12-29 の実機、gtk-wayland fast の skk-ch-plain: =aiu C-h= の =u= の確定に
+  33 ms かかり、その間に C-h の BackSpace が先にアプリへ届いて =い= を消した。変換は始まっておらず、lift とは関係ない）。
 
 * 参照
 - このメモへのレビュー: docs/rewrite-review.org（2026-12-23）。対応は本文の各節に反映した。

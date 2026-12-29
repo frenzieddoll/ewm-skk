@@ -517,6 +517,66 @@ a conversion is open."
         (should (member "C-h" restored))
         (should (member "C-j" restored))))))
 
+(ert-deftest ewm-skk-tests/keys-are-lifted-before-the-client-is-shown ()
+  "The lift goes to the compositor as soon as a key opens a conversion,
+before the client is shown it, so keys typed fast behind come lifted too."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (let ((at-first-preedit nil))
+        (cl-letf* ((preedit (symbol-function 'ewm-im-preedit-module))
+                   ((symbol-function 'ewm-im-preedit-module)
+                    (lambda (text surface-id)
+                      (unless at-first-preedit
+                        (setq at-first-preedit (length ewm-skk-tests--intercepts)))
+                      (funcall preedit text surface-id))))
+          (ewm-skk-tests--type "N" ?\C-j))
+        (should (eql at-first-preedit 1))
+        (should-not (member "C-j" (cadr ewm-skk-tests--intercepts)))))))
+
+(ert-deftest ewm-skk-tests/a-key-that-opens-nothing-lifts-nothing ()
+  "Kana typed straight into the field lift nothing: the surface's
+emulations stay, for C-h typed right behind."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (ewm-skk-tests--type "ai")
+      (should (equal (ewm-skk-tests--of 'commit) '("あ" "い")))
+      (should-not ewm-skk-tests--intercepts))))
+
+(ert-deftest ewm-skk-tests/a-lifted-key-left-over-runs-as-its-command ()
+  "An `ewm-mode-map' key typed as the conversion ends runs as the command
+it is, not into the client: C-j confirms in an Emacs buffer too.  The keys
+behind it stay behind it."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (ewm-skk-tests--type "ka" ?\C-j "su")
+      (should (equal (ewm-skk-tests--of 'commit) '("か")))
+      (should-not (ewm-skk-tests--of 'key))
+      (should (equal unread-command-events
+                     '((t . ?\C-j) (ewm-im--key 10 ?s) (no-record . ?u))))
+      ;; The command loop runs the command, then composes the rest.
+      (pop unread-command-events)
+      (with-current-buffer surface (call-interactively #'skk-kakutei))
+      (ewm-skk-tests--type)
+      (should (equal (ewm-skk-tests--of 'commit) '("か" "す")))
+      (should (ewm-skk-tests--clean surface)))))
+
+(ert-deftest ewm-skk-tests/a-lifted-key-after-the-session-runs-as-its-command ()
+  "An `ewm-mode-map' key that comes from the field after the session,
+before the compositor intercepts it again, runs as that command."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (ewm-skk-tests--type ?\C-j ?\C-c)
+      ;; C-c is no `ewm-mode-map' key: the client gets it.
+      (should (equal (ewm-skk-tests--of 'key) '(99)))
+      (should (equal unread-command-events '((t . ?\C-j))))
+      (setq unread-command-events nil)
+      (ewm-skk-mode -1)
+      (ewm-skk-tests--type ?\C-j)
+      (should (equal (ewm-skk-tests--of 'key) '(99 99))))))
+
 (ert-deftest ewm-skk-tests/minibuffer-holds-the-composition ()
   "DDSKK's minibuffer clears the preedit, keeps the composition, and the
 reading shows again once the field is back."
@@ -601,6 +661,22 @@ which would end it at once with nothing typed."
     (should (equal (ewm-skk-tests--of 'commit) '("保毛")))
     (should (ewm-skk-tests--loop-gone-p))
     (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/the-wait-outlasts-input-it-cannot-read ()
+  "Pending input that `read-event' does not give, as a frame switch it
+puts back, does not make the wait spin: it waits for process output."
+  (let ((reads 0)
+        (unread-command-events nil)
+        (timer (run-at-time 0.3 nil (lambda () (push ?a unread-command-events)))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'input-pending-p) (lambda (&rest _) t))
+                  ((symbol-function 'read-event)
+                   (lambda (&rest _) (cl-incf reads) nil)))
+          (with-timeout (5 (error "The wait never ended"))
+            (ewm-skk-loop--wait)))
+      (cancel-timer timer))
+    (should (equal unread-command-events '(?a)))
+    (should (< reads 5))))
 
 (ert-deftest ewm-skk-tests/other-events-wait-for-the-session ()
   "An event of Emacs's own that is not a key waits until the session ends."
