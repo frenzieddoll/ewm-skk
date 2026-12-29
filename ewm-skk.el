@@ -69,8 +69,10 @@
 
 (defvar skk-mode)
 
-(defconst ewm-skk--abort 'ewm-im--abort
-  "The event EWM queues when the field goes away mid-composition.")
+(defconst ewm-skk--abort '(ewm-im-abort ewm-im--abort)
+  "Events EWM queues when the field goes away mid-composition.
+EWM's master names it `ewm-im-abort', its branch text-input-seam
+`ewm-im--abort'.")
 
 (defconst ewm-skk--leaving-events '(ewm-focus-change ewm-im--key)
   "Events, other than keys, that end a conversion: focus went elsewhere.")
@@ -230,7 +232,7 @@ Clear SURFACE-ID's preedit too."
   "What the session does with queued EVENT, as `ewm-skk-loop-run' wants."
   (let ((key (if (memq (car-safe event) '(no-record t)) (cdr event) event)))
     (cond
-     ((eq key ewm-skk--abort) 'abort)
+     ((memq key ewm-skk--abort) 'abort)
      ;; An `ewm-mode-map' key: its command runs, as in an Emacs buffer.
      ((eq (car-safe event) t) (setq ewm-skk--motion nil) 'run)
      ((not (eq (car-safe event) 'no-record))
