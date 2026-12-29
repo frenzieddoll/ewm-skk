@@ -84,6 +84,16 @@
 (defvar ewm-skk--lifted nil
   "Surface buffer whose intercepted keys are lifted, else nil.")
 
+(defvar ewm-skk--lifted-keys nil
+  "`ewm-mode-map' keys the current or last lift took from the compositor.")
+
+(defvar ewm-skk--restored-at nil
+  "When the last lift ended, as a `float-time', else nil.")
+
+(defconst ewm-skk--overshoot-time 1.0
+  "Seconds after a lift ends that a lifted key may still come late.
+The compositor takes the intercepts back in milliseconds; this is slack.")
+
 (defvar ewm-skk--reading nil
   "Surface buffer this input method reads keys for, else nil.")
 
@@ -139,6 +149,7 @@ yet (EWM puts the preedit cursor at the end)."
   "Lift the current surface's intercepted keys while converting."
   (unless (eq ewm-skk--lifted (current-buffer))
     (setq ewm-skk--lifted (current-buffer))
+    (setq ewm-skk--lifted-keys nil)
     (when (and (local-variable-p 'ewm-surface-emulate-keys)
                ewm-surface-emulate-keys)
       (setq ewm-skk--emulations ewm-surface-emulate-keys)
@@ -149,6 +160,7 @@ yet (EWM puts the preedit cursor at the end)."
   "Give the surface the keys lifted from it back."
   (when-let* ((buf ewm-skk--lifted))
     (setq ewm-skk--lifted nil)
+    (setq ewm-skk--restored-at (float-time))
     (when (buffer-live-p buf)
       (with-current-buffer buf
         (when ewm-skk--emulations
@@ -166,7 +178,12 @@ yet (EWM puts the preedit cursor at the end)."
   (if-let* ((buf ewm-skk--lifted)
             ((buffer-live-p buf)))
       (with-current-buffer buf
-        (seq-remove (lambda (entry) (ewm-skk--needs-p (car entry))) entries))
+        (seq-remove (lambda (entry)
+                      (when (ewm-skk--needs-p (car entry))
+                        (cl-pushnew (car entry) ewm-skk--lifted-keys
+                                    :test #'equal)
+                        t))
+                    entries))
     entries))
 
 ;;; The client
@@ -301,11 +318,21 @@ What DDSKK confirms is committed as it goes, so the value is nil."
                     unread-command-events)))
     nil))
 
-(defun ewm-skk--mode-map-key-p (key)
-  "Non-nil when KEY is an `ewm-mode-map' key the compositor intercepts.
-Such a key reaches the input method only while ewm-skk lifts it, or just
-after, before the compositor has the list back."
-  (and (boundp 'ewm-mode-map) (ewm--event-entry key) t))
+(defun ewm-skk--overshot-p (key)
+  "Non-nil when KEY is an `ewm-mode-map' key a lift let through to the field.
+That is a key the lift took, coming while it lasts, or just after, before
+the compositor has the list back.  Any other `ewm-mode-map' key the field
+hands over did not come from the keyboard: an emulation the compositor
+typed into an X client (C-k as S-<end> C-x), which XIM passes on.  It
+belongs to the client."
+  (and (boundp 'ewm-mode-map)
+       (member key ewm-skk--lifted-keys)
+       (or ewm-skk--lifted
+           (and ewm-skk--restored-at
+                (< (- (float-time) ewm-skk--restored-at)
+                   ewm-skk--overshoot-time)))
+       (ewm--event-entry key)
+       t))
 
 (defun ewm-skk--as-commands (events surface-id)
   "EVENTS, with the `ewm-mode-map' keys left over from a session as commands.
@@ -319,7 +346,7 @@ while one waits to start."
     (mapcar (lambda (event)
               (let ((key (and (eq (car-safe event) 'no-record) (cdr event))))
                 (cond ((not key) event)
-                      ((ewm-skk--mode-map-key-p key)
+                      ((ewm-skk--overshot-p key)
                        (setq command 'after)
                        (cons t key))
                       ((and (eq command 'after) (ewm-im--text-p key))
@@ -331,8 +358,9 @@ while one waits to start."
 (defun ewm-skk--idle-command (orig event)
   "Call ORIG with compositor key EVENT, unless it is a lifted command key.
 Around `ewm--handle-key'.  An `ewm-mode-map' key that comes from a field
-ewm-skk serves, with nothing composing, was lifted for a conversion that
-has ended; it runs as the command it is when intercepted."
+ewm-skk serves, with nothing composing, just after a conversion that
+lifted it, came late for it; it runs as the command it is when
+intercepted.  Other such keys are the client's (`ewm-skk--overshot-p')."
   (let* ((key (ewm-im--event event))
          (buf (ewm--surface-buffer (alist-get 'surface_id event))))
     (if (and key (not ewm-im--composing) (not (ewm-im--pending-p))
@@ -340,7 +368,7 @@ has ended; it runs as the command it is when intercepted."
              (buffer-live-p buf)
              (eq (buffer-local-value 'input-method-function buf)
                  #'ewm-skk-input-method)
-             (ewm-skk--mode-map-key-p key))
+             (ewm-skk--overshot-p key))
         (setq unread-command-events
               (nconc unread-command-events (list (cons t key))))
       (funcall orig event))))

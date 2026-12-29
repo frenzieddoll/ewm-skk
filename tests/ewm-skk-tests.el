@@ -563,11 +563,14 @@ behind it stay behind it."
       (should (ewm-skk-tests--clean surface)))))
 
 (ert-deftest ewm-skk-tests/a-lifted-key-after-the-session-runs-as-its-command ()
-  "An `ewm-mode-map' key that comes from the field after the session,
-before the compositor intercepts it again, runs as that command."
+  "An `ewm-mode-map' key a conversion lifted, that comes from the field
+after the session, before the compositor intercepts it again, runs as
+that command."
   (ewm-skk-tests--with-surface
     (ewm-skk-tests--emulating
       (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (ewm-skk-tests--type "Ka" ?\C-j)
+      (should (equal (ewm-skk-tests--of 'commit) '("か")))
       (ewm-skk-tests--type ?\C-j ?\C-c)
       ;; C-c is no `ewm-mode-map' key: the client gets it.
       (should (equal (ewm-skk-tests--of 'key) '(99)))
@@ -576,6 +579,28 @@ before the compositor intercepts it again, runs as that command."
       (ewm-skk-mode -1)
       (ewm-skk-tests--type ?\C-j)
       (should (equal (ewm-skk-tests--of 'key) '(99 99))))))
+
+(ert-deftest ewm-skk-tests/a-command-key-no-lift-let-through-is-the-clients ()
+  "An `ewm-mode-map' key the field hands over that no lift let through
+goes to the client: the compositor typed it, as C-k emulated as
+S-<end> C-x into an X client, which XIM passes on."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
+      (keymap-set ewm-mode-map "C-x" #'ignore)
+      (ewm-skk-tests--type ?\C-x)
+      (should (equal (ewm-skk-tests--of 'key) '(99)))
+      (should-not unread-command-events)
+      ;; Lifted once, but long ago.
+      (ewm-skk-tests--type "Ka" ?\C-j)
+      (let ((ewm-skk--restored-at (- (float-time) 60)))
+        (ewm-skk-tests--type ?\C-j))
+      (should (equal (ewm-skk-tests--of 'key) '(99 99)))
+      (should-not unread-command-events)
+      ;; Just after a lift, a key it did not take is still the client's.
+      (ewm-skk-tests--type "Ka" ?\C-j ?\C-x)
+      (should (equal (ewm-skk-tests--of 'key) '(99 99 99)))
+      (should-not unread-command-events))))
 
 (ert-deftest ewm-skk-tests/minibuffer-holds-the-composition ()
   "DDSKK's minibuffer clears the preedit, keeps the composition, and the
