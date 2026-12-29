@@ -73,6 +73,9 @@ internals:
 - `ewm-im-stop` and `ewm--handle-text-input-activated`: DDSKK's minibuffer
   (registering a word) does not end the conversion, and the reading shows
   again when the field gets focus back.
+- `ewm--handle-key`: an `ewm-mode-map` key (C-j, say) that DDSKK took over
+  while a conversion was open, and that arrives just after it closed, runs
+  its command instead of reaching the app.
 - It also drops `ewm-im--preedit-sync` while it shows its own preedit, and
   knows the abort event `ewm-im--abort`.
 
