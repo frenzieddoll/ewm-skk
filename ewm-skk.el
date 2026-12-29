@@ -234,6 +234,12 @@ Clear SURFACE-ID's preedit too."
   (with-current-buffer ewm-skk--reading
     (let ((surface-id ewm-skk--surface-id)
           (before (prog1 ewm-skk--motion (setq ewm-skk--motion nil))))
+      (when (ewm-skk--open-p)
+        ;; First, before the client is shown anything (slow over XIM):
+        ;; the compositor takes the list a moment later, and keys typed
+        ;; fast behind this one would still be intercepted, overtaking
+        ;; the rest.
+        (ewm-skk--lift-emulations))
       (when (and before (ewm-skk--open-p))
         (cond ((not (ewm-skk--inside-p))
                ;; The app's cursor cannot leave the preedit with point.
@@ -248,9 +254,7 @@ Clear SURFACE-ID's preedit too."
       (when (ewm-skk--flush surface-id)
         (let ((fed (ewm-skk-loop-fed)))
           (when (eq (car-safe fed) 'no-record)
-            (push fed ewm-skk--hand-back))))
-      (when (ewm-skk--open-p)
-        (ewm-skk--lift-emulations)))))
+            (push fed ewm-skk--hand-back)))))))
 
 (defun ewm-skk--continue-p ()
   "Non-nil while the session goes on: a conversion is open."
@@ -277,10 +281,6 @@ What DDSKK confirms is committed as it goes, so the value is nil."
     (unwind-protect
         (if (not (or (ewm-skk--text-p key) (ewm-skk--open-p)))
             (push (cons 'no-record key) ewm-skk--hand-back)
-          ;; Before the first key runs, not after: the compositor takes
-          ;; the new list a moment later, and keys typed fast behind
-          ;; this one would still be intercepted, overtaking the rest.
-          (ewm-skk--lift-emulations)
           (setq rest (ewm-skk-loop-run buffer key
                                        :filter #'ewm-skk--filter
                                        :after #'ewm-skk--after-command
@@ -296,7 +296,8 @@ What DDSKK confirms is committed as it goes, so the value is nil."
             (ewm-skk--abandon ewm-skk--surface-id))))
       (ewm-skk--restore-emulations)
       (setq unread-command-events
-            (append (reverse ewm-skk--hand-back) (ewm-skk--as-commands rest)
+            (append (reverse ewm-skk--hand-back)
+                    (ewm-skk--as-commands rest ewm-skk--surface-id)
                     unread-command-events)))
     nil))
 
@@ -306,18 +307,26 @@ Such a key reaches the input method only while ewm-skk lifts it, or just
 after, before the compositor has the list back."
   (and (boundp 'ewm-mode-map) (ewm--event-entry key) t))
 
-(defun ewm-skk--as-commands (events)
+(defun ewm-skk--as-commands (events surface-id)
   "EVENTS, with the `ewm-mode-map' keys left over from a session as commands.
 A key the session lifted but did not take, typed as the conversion
 ended, does what it does when intercepted, not what the client makes of
-it.  The commands go last, after the keys the client gets."
-  (let (keys commands)
-    (dolist (event events)
-      (if (and (eq (car-safe event) 'no-record)
-               (ewm-skk--mode-map-key-p (cdr event)))
-          (push (cons t (cdr event)) commands)
-        (push event keys)))
-    (nconc (nreverse keys) (nreverse commands))))
+it.  Order is kept: EWM types back only the keys before the command, so
+the first text key behind it starts a composition on SURFACE-ID's field,
+with the keys after that queued for it, as EWM queues keys that come
+while one waits to start."
+  (let ((command nil))
+    (mapcar (lambda (event)
+              (let ((key (and (eq (car-safe event) 'no-record) (cdr event))))
+                (cond ((not key) event)
+                      ((ewm-skk--mode-map-key-p key)
+                       (setq command 'after)
+                       (cons t key))
+                      ((and (eq command 'after) (ewm-im--text-p key))
+                       (setq command 'composing)
+                       (list 'ewm-im--key surface-id key))
+                      (t event))))
+            events)))
 
 (defun ewm-skk--idle-command (orig event)
   "Call ORIG with compositor key EVENT, unless it is a lifted command key.

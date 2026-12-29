@@ -517,9 +517,9 @@ a conversion is open."
         (should (member "C-h" restored))
         (should (member "C-j" restored))))))
 
-(ert-deftest ewm-skk-tests/keys-are-lifted-before-the-first-key-runs ()
-  "The lift goes to the compositor before the first key's command runs, so
-keys typed fast behind it come lifted too."
+(ert-deftest ewm-skk-tests/keys-are-lifted-before-the-client-is-shown ()
+  "The lift goes to the compositor as soon as a key opens a conversion,
+before the client is shown it, so keys typed fast behind come lifted too."
   (ewm-skk-tests--with-surface
     (ewm-skk-tests--emulating
       (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
@@ -534,18 +534,32 @@ keys typed fast behind it come lifted too."
         (should (eql at-first-preedit 1))
         (should-not (member "C-j" (cadr ewm-skk-tests--intercepts)))))))
 
+(ert-deftest ewm-skk-tests/a-key-that-opens-nothing-lifts-nothing ()
+  "Kana typed straight into the field lift nothing: the surface's
+emulations stay, for C-h typed right behind."
+  (ewm-skk-tests--with-surface
+    (ewm-skk-tests--emulating
+      (ewm-skk-tests--type "ai")
+      (should (equal (ewm-skk-tests--of 'commit) '("あ" "い")))
+      (should-not ewm-skk-tests--intercepts))))
+
 (ert-deftest ewm-skk-tests/a-lifted-key-left-over-runs-as-its-command ()
   "An `ewm-mode-map' key typed as the conversion ends runs as the command
-it is, not into the client: C-j confirms in an Emacs buffer too."
+it is, not into the client: C-j confirms in an Emacs buffer too.  The keys
+behind it stay behind it."
   (ewm-skk-tests--with-surface
     (ewm-skk-tests--emulating
       (keymap-set ewm-mode-map "C-j" #'skk-kakutei)
       (ewm-skk-tests--type "ka" ?\C-j "su")
-      (should (equal (ewm-skk-tests--of 'commit) '("か" "す")))
+      (should (equal (ewm-skk-tests--of 'commit) '("か")))
       (should-not (ewm-skk-tests--of 'key))
-      ;; After the keys the client gets, as the compositor would queue it.
-      (should (equal unread-command-events '((t . ?\C-j))))
-      (setq unread-command-events nil)
+      (should (equal unread-command-events
+                     '((t . ?\C-j) (ewm-im--key 10 ?s) (no-record . ?u))))
+      ;; The command loop runs the command, then composes the rest.
+      (pop unread-command-events)
+      (with-current-buffer surface (call-interactively #'skk-kakutei))
+      (ewm-skk-tests--type)
+      (should (equal (ewm-skk-tests--of 'commit) '("か" "す")))
       (should (ewm-skk-tests--clean surface)))))
 
 (ert-deftest ewm-skk-tests/a-lifted-key-after-the-session-runs-as-its-command ()
