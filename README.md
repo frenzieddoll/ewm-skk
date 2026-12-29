@@ -11,9 +11,31 @@ text-input-v3, and X apps through [ewm-xim](https://codeberg.org/frenzieddoll/ew
 DDSKK converts inside editing commands and leaves `input-method-function`
 alone, so EWM's relay would commit the raw romaji.  `ewm-skk-mode` gives each
 app buffer that uses `japanese-skk` an `input-method-function` that runs
-DDSKK's commands and keeps reading while a conversion is open.  Confirmed text
-is committed to the app, the rest shows there as preedit.  Registering and
-purging words in the minibuffer work too.
+Emacs's own command loop on the keys typed while a conversion is open, so
+DDSKK behaves as it does in an Emacs buffer, with your own settings and key
+translations.  Confirmed text is committed to the app, the rest shows there as
+preedit.  Registering and purging words in the minibuffer work too.
+
+## Keys mid-conversion
+
+A key does what it does in an Emacs buffer, as far as the app can show it:
+
+- Keys DDSKK binds, and `ewm-skk-commands` (Return, Backspace, C-g, ...),
+  run as usual.
+- A move out of the conversion (C-a, Home, ...) drops the conversion: the
+  app's cursor cannot follow point.
+- A move inside it (Left, C-b, ...) does nothing for now: the field cannot
+  show a cursor inside its preedit.
+- `ewm-mode-map` commands run, and the conversion stays open.
+- Any other key does nothing.
+
+`ewm-skk-motion-commands` lists the commands taken as moves.  Should a
+conversion ever get stuck, `M-x ewm-skk-reset` puts everything back.
+
+## Known limitations
+
+- EWM does not tell Emacs what kind of field has focus, so ewm-skk converts in
+  password fields too.
 
 ## Requirements
 
@@ -67,8 +89,9 @@ EWM_DIR=~/src/ewm emacs -Q -batch -L . -L /path/to/ddskk -L /path/to/ccc \
   -l tests/ewm-skk-tests.el -f ert-run-tests-batch-and-exit </dev/null
 ```
 
-`tests/ewm-skk-xim-tests.el` runs DDSKK in xterm over ewm-xim; load it after
-ewm-xim's and this package's tests.
+`tests/ewm-skk-xim-tests.el` runs DDSKK in xterm over ewm-xim.  Load
+ewm-xim's tests first, then this package's, then it: each test file loads
+EWM's stubs, and this package's own must come last.
 
 ## License
 

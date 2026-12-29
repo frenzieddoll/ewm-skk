@@ -54,6 +54,8 @@
   DDSKK と ccc の場所は =EWM_TEST_LOAD_PATH= で渡す。渡さないとテストは =package-activate-all= を呼び、
   インストール済みの ewm-skk（~/.emacs.d/elpa/ewm-skk）が作業中のものより先に読まれる。
   例: =EWM_TEST_LOAD_PATH=$(ls -d ~/.emacs.d/elpa/{ddskk,ccc}-* | tr '\n' :)=
+  XIM のテストも通すときは xelb も足し（ =~/.emacs.d/elpa/xelb-*= ）、ewm-xim の tests/ewm-xim-tests.el 、
+  tests/ewm-skk-tests.el 、 tests/ewm-skk-xim-tests.el の順に読み込む（どのファイルも EWM のスタブを読み込むので、ewm-skk のものを最後にする）。
 - バイトコンパイルで警告が出ない（package-vc はインストールのときにコンパイルする）。
 - 動きを変えたときは、関係する live のシナリオ（ =tests/live/run-live.sh= に =LIVE_ONLY= など）を通す。
 

@@ -20,6 +20,8 @@ reset_kkc: start with kkc's learning forgotten.
 """
 
 NO_CURSOR = "the xterm field is cat in raw mode: no cursor movement"
+PREEDIT_CURSOR = ("EWM keeps a Wayland field's preedit cursor at the end, so a move "
+                  "inside the conversion does nothing (docs/rewrite-plan.org)")
 
 # korean-hangul inserts the syllables it finishes instead of returning
 # them, and ewm-im commits only what the method returns.
@@ -52,7 +54,8 @@ SCENARIOS = [
          expect="あい", note="outside a conversion C-h is the app's Backspace"),
     dict(id="skk-left", im="japanese-skk", keys="Nihon SPC <left> a",
          skip={"xterm": NO_CURSOR},
-         note="a key DDSKK has no use for confirms, then reaches the app"),
+         xfail={"gtk-wayland": PREEDIT_CURSOR, "brave": PREEDIT_CURSOR},
+         note="Left moves point inside ▼, as in Emacs, where the field shows it"),
     dict(id="skk-latin", im="japanese-skk", keys="C-l abc C-j i",
          expect="abcい",
          note="C-l (ewm-mode-map): latin mode, C-j back to hiragana; "

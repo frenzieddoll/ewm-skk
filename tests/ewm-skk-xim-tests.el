@@ -18,6 +18,8 @@
         (progn
           (ewm-skk-mode 1)
           (with-current-buffer surface (activate-input-method "japanese-skk"))
+          ;; The command loop runs commands in the selected window.
+          (set-window-buffer (selected-window) surface)
           ;; Batch DDSKK reads its later keys from the queue, so they are
           ;; all in before it starts.
           (cl-letf (((symbol-function 'ewm-xim-tests--pump)
@@ -31,6 +33,7 @@
               (ewm-im--compose)))
           (should (equal (ewm-xim-tests--wait-typed "か日本\n") "か日本\n"))
           (should (equal ewm-xim--preedit "")))
+      (set-window-buffer (selected-window) (get-scratch-buffer-create))
       (ewm-skk-mode -1))))
 
 (provide 'ewm-skk-xim-tests)
