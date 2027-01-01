@@ -165,6 +165,16 @@ session reach the minibuffer through `unread-command-events'."
         (apply orig args))
     (apply orig args)))
 
+(defun ewm-skk-loop--message (orig &rest args)
+  "Call ORIG with ARGS, shown in the echo area in a session's macro too.
+Emacs shows no message while a keyboard macro runs, and DDSKK lists its
+candidates with `message'."
+  (if (and ewm-skk-loop--session
+           (ewm-skk-loop--in-macro-p ewm-skk-loop--session))
+      (let (executing-kbd-macro)
+        (apply orig args))
+    (apply orig args)))
+
 (defconst ewm-skk-loop--read-functions
   '(read-event read-char read-char-exclusive read-key)
   "Functions that read a key, which a session makes wait.")
@@ -178,12 +188,14 @@ session reach the minibuffer through `unread-command-events'."
         (add-hook 'post-command-hook #'ewm-skk-loop--next-key 100)
         (advice-add 'command-execute :around #'ewm-skk-loop--command-execute)
         (advice-add 'read-from-minibuffer :around #'ewm-skk-loop--minibuffer)
+        (advice-add 'message :around #'ewm-skk-loop--message)
         (dolist (f ewm-skk-loop--read-functions)
           (advice-add f :around #'ewm-skk-loop--read)))
     (remove-hook 'pre-command-hook #'ewm-skk-loop--before-command)
     (remove-hook 'post-command-hook #'ewm-skk-loop--next-key)
     (advice-remove 'command-execute #'ewm-skk-loop--command-execute)
     (advice-remove 'read-from-minibuffer #'ewm-skk-loop--minibuffer)
+    (advice-remove 'message #'ewm-skk-loop--message)
     (dolist (f ewm-skk-loop--read-functions)
       (advice-remove f #'ewm-skk-loop--read))))
 
