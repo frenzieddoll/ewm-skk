@@ -640,6 +640,7 @@ reading shows again once the field is back."
        (not (memq #'ewm-skk-loop--before-command (default-value 'pre-command-hook)))
        (not (advice-member-p #'ewm-skk-loop--read 'read-event))
        (not (advice-member-p #'ewm-skk-loop--minibuffer 'read-from-minibuffer))
+       (not (advice-member-p #'ewm-skk-loop--message 'message))
        (not (advice-member-p #'ewm-skk-loop--command-execute 'command-execute))))
 
 (ert-deftest ewm-skk-tests/a-session-leaves-nothing-behind ()
@@ -684,6 +685,27 @@ which would end it at once with nothing typed."
         (ewm-skk-tests--type "Hoge "))
       (should (equal seen '((nil 0)))))
     (should (equal (ewm-skk-tests--of 'commit) '("保毛")))
+    (should (ewm-skk-tests--loop-gone-p))
+    (should (ewm-skk-tests--clean surface))))
+
+(ert-deftest ewm-skk-tests/candidates-show-in-the-echo-area ()
+  "DDSKK lists candidates with `message', shown though the session runs
+its keys as a keyboard macro, in which Emacs shows no message."
+  (ewm-skk-tests--with-surface
+    (let ((skk-show-candidates-nth-henkan-char 2)
+          (skk-search-katakana nil)
+          (orig (symbol-function 'message))
+          seen)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args)
+                   (when (and (stringp format) args
+                              (string-prefix-p "A:" (substring-no-properties
+                                                     (format "%s" (car args)))))
+                     (push executing-kbd-macro seen))
+                   (apply orig format args))))
+        (ewm-skk-tests--type "Ai  s"))
+      (should (equal seen '(nil))))
+    (should (equal (ewm-skk-tests--of 'commit) '("相")))
     (should (ewm-skk-tests--loop-gone-p))
     (should (ewm-skk-tests--clean surface))))
 

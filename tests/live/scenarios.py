@@ -63,8 +63,9 @@ SCENARIOS = [
     dict(id="skk-katakana", im="japanese-skk", keys="q aiu q a"),
     dict(id="skk-prev-candidate", im="japanese-skk", keys="Kanji SPC SPC x C-j"),
     dict(id="skk-candidate-list", im="japanese-skk",
-         keys="Kanji SPC SPC SPC SPC SPC ~0.5 a",
-         note="the fifth SPC shows the candidate list, a picks from it"),
+         keys="Kanji SPC SPC SPC SPC SPC ~0.5 a", echo="A:",
+         note="the fifth SPC shows the candidate list in the echo area, "
+              "a picks from it"),
     dict(id="skk-delete-kakutei", im="japanese-skk", keys="Nihon SPC BS",
          note="skk-delete-implies-kakutei"),
     dict(id="skk-sentence", im="japanese-skk",

@@ -436,6 +436,10 @@ def judge(sc, target, app, expect):
         problems.append("the surface's key emulations were not restored")
     if target["kind"] != "ref" and state.get("text"):
         problems.append(f"text left in the surface buffer: {state['text']!r}")
+    if sc.get("echo"):
+        shown = [t for k, t in map(eval_event, got["events"]) if k == "candidates"]
+        if not any(t.startswith(sc["echo"]) for t in shown):
+            problems.append(f"echo area never showed {sc['echo']!r}: {shown[:2]!r}")
     errors = [m for m in got["messages"] if ERROR_RE.search(m)]
     if errors:
         problems.append("messages: " + " | ".join(errors[:5]))

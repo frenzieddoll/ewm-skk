@@ -134,6 +134,11 @@
                  (and (slot-exists-p req 'string) (slot-boundp req 'string)
                       (decode-coding-string (slot-value req 'string)
                                             'compound-text-with-extensions))))
+  ;; What the echo area shows once DDSKK has listed its candidates.
+  (live--advise skk-henkan-show-candidate-subr :around (orig &rest args)
+    (prog1 (apply orig args)
+      (live--event 'candidates (let ((m (current-message)))
+                                 (and m (substring-no-properties m))))))
   (live--advise ewm-skk--abandon :before (&rest _)
     (live--event 'skk-abandon))
   (live--advise ewm-skk--hand-back :before (key field)
