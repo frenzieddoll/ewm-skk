@@ -5,7 +5,7 @@
 
 ;; Author: frenzieddoll
 ;; URL: https://codeberg.org/frenzieddoll/ewm-skk
-;; Version: 0.2.2
+;; Version: 0.2.3
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: i18n
 
